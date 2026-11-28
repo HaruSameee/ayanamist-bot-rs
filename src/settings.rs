@@ -1,9 +1,9 @@
+use crate::Error;
 use crate::config::Config;
 use crate::db;
-use crate::Error;
 use dashmap::DashMap;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 
