@@ -245,6 +245,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "uuid",
  "wana_kana",
  "webp",
  "wiremock",

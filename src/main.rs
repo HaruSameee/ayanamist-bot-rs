@@ -9,6 +9,7 @@ mod levels;
 mod logger;
 mod madomagi;
 mod moderation;
+mod music;
 mod pokemon;
 mod proxy;
 mod security;
@@ -18,6 +19,7 @@ mod web;
 
 use config::Config;
 use poise::serenity_prelude as serenity;
+use songbird::SerenityInit;
 use std::env;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -31,6 +33,8 @@ struct Data {
     settings: settings::Settings,
     invite_cache: invites::InviteCache,
     security_state: security::SecurityState,
+    http_client: reqwest::Client,
+    music_state: music::MusicState,
 }
 
 #[tokio::main]
@@ -60,7 +64,8 @@ async fn main() -> Result<(), Error> {
         | serenity::GatewayIntents::MESSAGE_CONTENT
         | serenity::GatewayIntents::GUILD_MEMBERS
         | serenity::GatewayIntents::GUILD_INVITES
-        | serenity::GatewayIntents::GUILD_MODERATION;
+        | serenity::GatewayIntents::GUILD_MODERATION
+        | serenity::GatewayIntents::GUILD_VOICE_STATES;
 
     let commands = {
         let mut commands = vec![
@@ -77,6 +82,18 @@ async fn main() -> Result<(), Error> {
             levels::command::rank(),
             levels::command::levels(),
             levels::command::levelroles(),
+            music::command::join(),
+            music::command::play(),
+            music::command::skip(),
+            music::command::stop(),
+            music::command::leave(),
+            music::command::pause(),
+            music::command::resume(),
+            music::command::queue(),
+            music::command::nowplaying(),
+            music::command::volume(),
+            music::command::loop_cmd(),
+            music::command::shuffle(),
         ];
 
         let captcha_perm = serenity::Permissions::from_name(
@@ -157,6 +174,13 @@ async fn main() -> Result<(), Error> {
                 if let serenity::FullEvent::Message { new_message } = event {
                     levels::handler::handle_message(ctx, data, new_message).await?;
                     security::heat::handle_message(ctx, data, new_message).await?;
+                }
+
+                if let serenity::FullEvent::VoiceStateUpdate { new, .. } = event
+                    && let Err(e) =
+                        music::handler::handle_voice_state_update(ctx, data, new).await
+                {
+                    tracing::error!("music ハンドラでエラー: {e}");
                 }
 
                 if let serenity::FullEvent::GuildMemberAddition { new_member } = event {
@@ -277,6 +301,8 @@ async fn main() -> Result<(), Error> {
                     settings,
                     invite_cache: invites::InviteCache::default(),
                     security_state: security::SecurityState::default(),
+                    http_client: reqwest::Client::new(),
+                    music_state: music::MusicState::default(),
                 };
                 invites::handler::init_cache(ctx, &data).await;
 
@@ -335,6 +361,7 @@ async fn main() -> Result<(), Error> {
     }
 
     let mut client = serenity::Client::builder(token, intents)
+        .register_songbird()
         .framework(framework)
         .await?;
 

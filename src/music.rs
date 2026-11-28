@@ -11,6 +11,11 @@ use uuid::Uuid;
 /// guild_settings 上のモジュール名。
 pub const MODULE: &str = "music";
 
+/// 添付ファイルのサイズ上限（30MB）。
+pub const MAX_ATTACHMENT_BYTES: u64 = 30 * 1024 * 1024;
+/// 添付ファイルの長さ上限（5分）。
+pub const MAX_ATTACHMENT_DURATION: Duration = Duration::from_secs(5 * 60);
+
 /// 音楽機能の設定。Dashboard の guild_settings で管理する。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -18,9 +23,8 @@ pub struct MusicSettings {
     pub enabled: bool,
     /// 再生開始時のデフォルト音量（%）。個別に volume コマンドで変更できる。
     pub default_volume_percent: u32,
-    /// DJ ロール。設定すると、操作系コマンド（skip / stop など）は
-    /// このロールかスタッフロールを持つメンバーだけが使える。
-    /// None なら全員が使える。play と閲覧系は常に全員可。
+    /// DJ ロール。音楽コマンドは「管理者（ADMINISTRATOR）またはこのロールを
+    /// 持つメンバー」だけが使える。None なら管理者だけが使える。
     pub dj_role_id: Option<u64>,
     /// VC に bot 以外のメンバーがいなくなったら自動で退出する。
     pub auto_leave_when_empty: bool,

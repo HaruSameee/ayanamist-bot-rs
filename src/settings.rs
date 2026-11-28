@@ -117,6 +117,18 @@ impl Settings {
             }),
         )
         .await?;
+        self.seed(
+            guild_id,
+            "music",
+            &serde_json::json!({
+                "enabled": true,
+                "default_volume_percent": 100,
+                // 音楽を使えるロールは初期値として認証ロールにする（Dashboard で変更可）
+                "dj_role_id": config.verify.verify_role_id.get(),
+                "auto_leave_when_empty": true,
+            }),
+        )
+        .await?;
         Ok(())
     }
 }
