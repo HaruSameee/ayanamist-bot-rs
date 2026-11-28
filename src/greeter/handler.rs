@@ -25,9 +25,7 @@ pub async fn handle_member_add(
         tracing::error!("failed to record member join: {err}");
     }
 
-    data.config
-        .greeter
-        .channel_id
+    serenity::ChannelId::new(crate::greeter::settings(data).channel_id)
         .send_message(
             ctx,
             serenity::CreateMessage::new()

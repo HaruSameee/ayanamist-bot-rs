@@ -87,6 +87,18 @@ impl ModerationSettings {
     }
 }
 
+/// Embed の description 上限（4096字）を超えないよう切り詰める。
+/// 長い理由やメモで送信自体が失敗するのを防ぐ。
+pub fn truncate_for_embed(text: &str) -> String {
+    const LIMIT: usize = 4000;
+    if text.chars().count() <= LIMIT {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(LIMIT).collect();
+    out.push_str("\n…（以下省略）");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,7 +112,10 @@ mod tests {
             settings.warn_action_for(3).unwrap().duration_secs,
             Some(600)
         );
-        assert_eq!(settings.warn_action_for(7).unwrap().duration_secs, Some(86400));
+        assert_eq!(
+            settings.warn_action_for(7).unwrap().duration_secs,
+            Some(86400)
+        );
         assert_eq!(settings.warn_action_for(9).unwrap().action, "kick");
         assert_eq!(settings.warn_action_for(100).unwrap().action, "ban");
     }

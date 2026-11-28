@@ -2,7 +2,7 @@ use crate::db;
 use crate::security::{self, HeatSettings, ModAction};
 use crate::{Data, Error};
 use poise::serenity_prelude as serenity;
-use serenity::{GuildId, Message};
+use serenity::Message;
 
 /// メッセージ評価の結果。
 #[derive(Debug, Clone, PartialEq)]
@@ -29,10 +29,17 @@ fn count_emoji(content: &str) -> usize {
 fn link_domains(content: &str) -> Vec<String> {
     let mut domains = Vec::new();
     for part in content.split_whitespace() {
+        // [表示文字](https://...) のようなマスクドリンクでも拾えるよう、
+        // トークンの先頭だけでなく途中にあるスキームも探す。
+        let lower = part.to_ascii_lowercase();
         for scheme in ["https://", "http://"] {
-            if let Some(rest) = part.strip_prefix(scheme) {
-                let domain = rest
-                    .split(['/', '?', '#', '"', '\'', '<', '>'])
+            let mut rest = lower.as_str();
+            while let Some(pos) = rest.find(scheme) {
+                let after = &rest[pos + scheme.len()..];
+                let domain = after
+                    .split([
+                        '/', '?', '#', '"', '\'', '<', '>', '(', ')', '[', ']', '|', '`',
+                    ])
                     .next()
                     .unwrap_or("")
                     .split('@')
@@ -40,11 +47,11 @@ fn link_domains(content: &str) -> Vec<String> {
                     .unwrap_or("")
                     .split(':')
                     .next()
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
+                    .unwrap_or("");
                 if !domain.is_empty() {
-                    domains.push(domain);
+                    domains.push(domain.to_string());
                 }
+                rest = after;
             }
         }
     }
@@ -82,10 +89,10 @@ pub fn assess(
 
     let domains = link_domains(content);
     let blacklist_hit = domains.iter().any(|domain| {
-        settings
-            .link_blacklist
-            .iter()
-            .any(|blocked| domain == blocked || domain.ends_with(&format!(".{blocked}")))
+        settings.link_blacklist.iter().any(|blocked| {
+            let blocked = blocked.to_ascii_lowercase();
+            domain == &blocked || domain.ends_with(&format!(".{blocked}"))
+        })
     });
     if !domains.is_empty() && !blacklist_hit {
         push(settings.link_heat, "リンク");
@@ -138,15 +145,10 @@ pub async fn handle_message(
     if security::is_owner(ctx, guild_id, msg.author.id) {
         return Ok(());
     }
-    if let Some(member) = &msg.member {
-        let staff = data.config.guild.staff_role_id.get();
-        if member
-            .roles
-            .iter()
-            .any(|role| role.get() == staff || settings.exempt_role_ids.contains(&role.get()))
-        {
-            return Ok(());
-        }
+    if let Some(member) = &msg.member
+        && security::is_exempt(data, &settings, &member.roles)
+    {
+        return Ok(());
     }
 
     let hs = &settings.heat;
@@ -244,10 +246,28 @@ mod tests {
     use super::*;
 
     fn settings() -> HeatSettings {
-        let mut s = HeatSettings::default();
-        s.word_blacklist = vec!["badword".to_string()];
-        s.link_blacklist = vec!["evil.example".to_string()];
-        s
+        HeatSettings {
+            word_blacklist: vec!["badword".to_string()],
+            link_blacklist: vec!["evil.example".to_string()],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn masked_and_wrapped_links_are_detected() {
+        assert_eq!(
+            link_domains("[click](https://evil.example/x)"),
+            vec!["evil.example".to_string()]
+        );
+        assert_eq!(
+            link_domains("<https://evil.example>"),
+            vec!["evil.example".to_string()]
+        );
+        assert_eq!(
+            link_domains("see https://sub.evil.example:8443/a?b=c"),
+            vec!["sub.evil.example".to_string()]
+        );
+        assert!(link_domains("リンクなし").is_empty());
     }
 
     #[test]

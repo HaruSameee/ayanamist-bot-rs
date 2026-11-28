@@ -12,6 +12,7 @@ mod moderation;
 mod music;
 mod pokemon;
 mod proxy;
+mod roles;
 mod security;
 mod settings;
 mod verify;
@@ -35,6 +36,14 @@ struct Data {
     security_state: security::SecurityState,
     http_client: reqwest::Client,
     music_state: music::MusicState,
+}
+
+/// イベントハンドラのエラーを記録だけして握りつぶす。
+/// `?` で伝播させると、同じイベントの後続ハンドラが実行されなくなるため。
+async fn log_handler_error(name: &str, result: Result<(), Error>) {
+    if let Err(e) = result {
+        tracing::error!("{name} ハンドラでエラー: {e}");
+    }
 }
 
 #[tokio::main]
@@ -114,8 +123,7 @@ async fn main() -> Result<(), Error> {
         let kick_perm = serenity::Permissions::KICK_MEMBERS;
         let ban_perm = serenity::Permissions::BAN_MEMBERS;
         let channels_perm = serenity::Permissions::MANAGE_CHANNELS;
-        let mut add_mod = |mut cmd: poise::Command<Data, Error>,
-                           perm: serenity::Permissions| {
+        let mut add_mod = |mut cmd: poise::Command<Data, Error>, perm: serenity::Permissions| {
             cmd.default_member_permissions = perm;
             commands.push(cmd);
         };
@@ -171,9 +179,19 @@ async fn main() -> Result<(), Error> {
 
         event_handler: |ctx, event, _framework: poise::FrameworkContext<'_, Data, _>, data| {
             Box::pin(async move {
+                // ハンドラ同士はエラーを伝播させない: 1つの失敗で後続
+                // （特にセキュリティ系）が飛ぶのを防ぐ。セキュリティ系を先に実行する。
                 if let serenity::FullEvent::Message { new_message } = event {
-                    levels::handler::handle_message(ctx, data, new_message).await?;
-                    security::heat::handle_message(ctx, data, new_message).await?;
+                    log_handler_error(
+                        "heat",
+                        security::heat::handle_message(ctx, data, new_message).await,
+                    )
+                    .await;
+                    log_handler_error(
+                        "levels",
+                        levels::handler::handle_message(ctx, data, new_message).await,
+                    )
+                    .await;
                 }
 
                 if let serenity::FullEvent::VoiceStateUpdate { new, .. } = event
@@ -184,38 +202,44 @@ async fn main() -> Result<(), Error> {
                 }
 
                 if let serenity::FullEvent::GuildMemberAddition { new_member } = event {
-                    greeter::handler::handle_member_add(ctx, data, new_member).await?;
-                    invites::handler::handle_member_add(ctx, data, new_member).await?;
-                    security::join::handle_member_add(ctx, data, new_member).await?;
+                    log_handler_error(
+                        "join",
+                        security::join::handle_member_add(ctx, data, new_member).await,
+                    )
+                    .await;
+                    log_handler_error(
+                        "invites",
+                        invites::handler::handle_member_add(ctx, data, new_member).await,
+                    )
+                    .await;
+                    log_handler_error(
+                        "greeter",
+                        greeter::handler::handle_member_add(ctx, data, new_member).await,
+                    )
+                    .await;
                 }
 
                 if let serenity::FullEvent::GuildAuditLogEntryCreate { entry, guild_id } = event {
                     security::nuke::handle_audit_entry(ctx, data, *guild_id, entry).await?;
                 }
 
-                if let serenity::FullEvent::GuildMemberUpdate { event, .. } = event {
-                    if event.guild_id == data.config.guild.guild_id {
-                        let settings = security::settings(data);
-                        security::quarantine::enforce_hold(
-                            ctx,
-                            data,
-                            &settings,
-                            event.guild_id,
-                            event.user.id,
-                            &event.roles,
-                        )
-                        .await?;
-                    }
+                if let serenity::FullEvent::GuildMemberUpdate { event, .. } = event
+                    && event.guild_id == data.config.guild.guild_id
+                {
+                    let settings = security::settings(data);
+                    security::quarantine::enforce_hold(
+                        ctx,
+                        data,
+                        &settings,
+                        event.guild_id,
+                        event.user.id,
+                        &event.roles,
+                    )
+                    .await?;
                 }
 
-                if let serenity::FullEvent::GuildMemberRemoval {
-                    guild_id,
-                    user,
-                    ..
-                } = event
-                {
-                    invites::handler::handle_member_remove(ctx, data, *guild_id, user)
-                        .await?;
+                if let serenity::FullEvent::GuildMemberRemoval { guild_id, user, .. } = event {
+                    invites::handler::handle_member_remove(ctx, data, *guild_id, user).await?;
                 }
 
                 if let serenity::FullEvent::InviteCreate { data: invite } = event {

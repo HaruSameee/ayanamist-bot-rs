@@ -44,8 +44,10 @@ pub async fn handle_audit_entry(
     if security::is_owner(ctx, guild_id, executor) {
         return Ok(());
     }
+    // 免除はオーナーが明示した信頼リストだけ。スタッフロールは対象外にしない
+    // （乗っ取られたスタッフが最もありがちな攻撃経路のため）。
     if let Ok(member) = guild_id.member(ctx, executor).await
-        && security::is_exempt(data, &settings, &member)
+        && security::is_nuke_trusted(&settings, &member)
     {
         return Ok(());
     }
@@ -56,7 +58,11 @@ pub async fn handle_audit_entry(
     let now = db::now_unix();
     let key = (guild_id.get(), executor.get(), kind.to_string());
     let (count_minute, count_hour) = {
-        let mut window = data.security_state.nuke_windows.entry(key.clone()).or_default();
+        let mut window = data
+            .security_state
+            .nuke_windows
+            .entry(key.clone())
+            .or_default();
         window.push_back(now);
         while window.front().is_some_and(|t| *t <= now - 3600) {
             window.pop_front();
@@ -77,8 +83,11 @@ pub async fn handle_audit_entry(
         limit.per_minute, limit.per_hour
     );
     tracing::warn!("Anti-Nuke 発動: executor {} — {}", executor.get(), reason);
+    // 処分を試みる。失敗してもオーナーへの通知は必ず行う（ここで ? で
+    // 抜けると、最も知らせるべき失敗ケースで通知が飛ばなくなる）。
+    let mut outcome = "対象メンバーの取得に失敗したため、処分できませんでした".to_string();
     if let Ok(member) = guild_id.member(ctx, executor).await {
-        security::apply_action(
+        match security::apply_action(
             ctx,
             data,
             guild_id,
@@ -88,7 +97,14 @@ pub async fn handle_audit_entry(
             &reason,
             settings.join_gate.timeout_secs,
         )
-        .await?;
+        .await
+        {
+            Ok(_) => outcome = "処分を実行しました".to_string(),
+            Err(e) => {
+                tracing::error!("Anti-Nuke の処分に失敗: {e}");
+                outcome = format!("処分に失敗しました: {e}");
+            }
+        }
     }
 
     // ギルドオーナーへ DM 通知
@@ -99,7 +115,10 @@ pub async fn handle_audit_entry(
         && let Err(e) = channel
             .say(
                 ctx,
-                format!("🛡 Anti-Nuke が発動しました。\n実行者: <@{}>\n{reason}", executor.get()),
+                format!(
+                    "🛡 Anti-Nuke が発動しました。\n実行者: <@{}>\n{reason}\n結果: {outcome}",
+                    executor.get()
+                ),
             )
             .await
     {

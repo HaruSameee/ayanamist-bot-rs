@@ -382,11 +382,7 @@ pub async fn update_mod_case_reason(
 }
 
 /// ケースの有効/無効を切り替える。無効なケースは警告ポイントに数えない。
-pub async fn set_mod_case_active(
-    pool: &SqlitePool,
-    id: i64,
-    active: bool,
-) -> Result<bool, Error> {
+pub async fn set_mod_case_active(pool: &SqlitePool, id: i64, active: bool) -> Result<bool, Error> {
     let result = sqlx::query("UPDATE mod_cases SET active = ?2 WHERE id = ?1")
         .bind(id)
         .bind(active as i64)
@@ -396,11 +392,7 @@ pub async fn set_mod_case_active(
 }
 
 /// 有効な警告ケースのポイント合計。
-pub async fn sum_warn_points(
-    pool: &SqlitePool,
-    guild_id: i64,
-    user_id: i64,
-) -> Result<i64, Error> {
+pub async fn sum_warn_points(pool: &SqlitePool, guild_id: i64, user_id: i64) -> Result<i64, Error> {
     let row = sqlx::query(
         "SELECT COALESCE(SUM(points), 0) AS total FROM mod_cases \
          WHERE guild_id = ?1 AND user_id = ?2 AND action = 'warn' AND active = 1",
@@ -416,7 +408,10 @@ pub async fn sum_warn_points(
 #[derive(Debug, Clone)]
 pub struct ModNote {
     pub id: i64,
+    // 行マッピング用に保持している（表示側では使わない）
+    #[allow(dead_code)]
     pub guild_id: i64,
+    #[allow(dead_code)]
     pub user_id: i64,
     pub author_id: i64,
     pub body: String,
@@ -518,12 +513,10 @@ pub async fn load_invite_cache(
     pool: &SqlitePool,
     guild_id: i64,
 ) -> Result<Vec<InviteCacheEntry>, Error> {
-    let rows = sqlx::query(
-        "SELECT code, inviter_id, uses FROM invite_cache WHERE guild_id = ?1",
-    )
-    .bind(guild_id)
-    .fetch_all(pool)
-    .await?;
+    let rows = sqlx::query("SELECT code, inviter_id, uses FROM invite_cache WHERE guild_id = ?1")
+        .bind(guild_id)
+        .fetch_all(pool)
+        .await?;
     rows.iter()
         .map(|row| {
             Ok(InviteCacheEntry {
@@ -668,12 +661,10 @@ pub async fn invite_leaderboard(
     .bind(guild_id)
     .fetch_all(pool)
     .await?;
-    let bonus_rows = sqlx::query(
-        "SELECT DISTINCT user_id FROM invite_bonus WHERE guild_id = ?1",
-    )
-    .bind(guild_id)
-    .fetch_all(pool)
-    .await?;
+    let bonus_rows = sqlx::query("SELECT DISTINCT user_id FROM invite_bonus WHERE guild_id = ?1")
+        .bind(guild_id)
+        .fetch_all(pool)
+        .await?;
 
     let mut user_ids: Vec<i64> = Vec::new();
     for row in &inviter_rows {
@@ -827,10 +818,7 @@ pub async fn list_invited_members(
 }
 
 /// 招待ランクを (threshold 昇順) で返す。
-pub async fn list_invite_ranks(
-    pool: &SqlitePool,
-    guild_id: i64,
-) -> Result<Vec<(i64, i64)>, Error> {
+pub async fn list_invite_ranks(pool: &SqlitePool, guild_id: i64) -> Result<Vec<(i64, i64)>, Error> {
     let rows = sqlx::query(
         "SELECT role_id, threshold FROM invite_ranks WHERE guild_id = ?1 ORDER BY threshold ASC",
     )
@@ -883,18 +871,13 @@ pub struct UserXp {
 }
 
 /// ユーザーのXP状態を返す（未記録なら 0）。
-pub async fn get_user_xp(
-    pool: &SqlitePool,
-    guild_id: i64,
-    user_id: i64,
-) -> Result<UserXp, Error> {
-    let row = sqlx::query(
-        "SELECT xp, last_message_at FROM user_xp WHERE guild_id = ?1 AND user_id = ?2",
-    )
-    .bind(guild_id)
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await?;
+pub async fn get_user_xp(pool: &SqlitePool, guild_id: i64, user_id: i64) -> Result<UserXp, Error> {
+    let row =
+        sqlx::query("SELECT xp, last_message_at FROM user_xp WHERE guild_id = ?1 AND user_id = ?2")
+            .bind(guild_id)
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
     match row {
         Some(row) => Ok(UserXp {
             xp: row.try_get("xp")?,
@@ -967,26 +950,17 @@ pub async fn xp_leaderboard(
 }
 
 /// 自分よりXPが多い人数 + 1（= 順位）を返す。
-pub async fn xp_rank_position(
-    pool: &SqlitePool,
-    guild_id: i64,
-    xp: i64,
-) -> Result<i64, Error> {
-    let row = sqlx::query(
-        "SELECT COUNT(*) AS ahead FROM user_xp WHERE guild_id = ?1 AND xp > ?2",
-    )
-    .bind(guild_id)
-    .bind(xp)
-    .fetch_one(pool)
-    .await?;
+pub async fn xp_rank_position(pool: &SqlitePool, guild_id: i64, xp: i64) -> Result<i64, Error> {
+    let row = sqlx::query("SELECT COUNT(*) AS ahead FROM user_xp WHERE guild_id = ?1 AND xp > ?2")
+        .bind(guild_id)
+        .bind(xp)
+        .fetch_one(pool)
+        .await?;
     Ok(row.try_get::<i64, _>("ahead")? + 1)
 }
 
 /// レベルロールを (level 昇順) で返す。
-pub async fn list_level_roles(
-    pool: &SqlitePool,
-    guild_id: i64,
-) -> Result<Vec<(i64, i64)>, Error> {
+pub async fn list_level_roles(pool: &SqlitePool, guild_id: i64) -> Result<Vec<(i64, i64)>, Error> {
     let rows = sqlx::query(
         "SELECT role_id, level FROM level_roles WHERE guild_id = ?1 ORDER BY level ASC",
     )
@@ -1065,8 +1039,38 @@ pub async fn get_quarantine(
     guild_id: i64,
     user_id: i64,
 ) -> Result<Option<Vec<i64>>, Error> {
+    let row =
+        sqlx::query("SELECT saved_roles FROM quarantine WHERE guild_id = ?1 AND user_id = ?2")
+            .bind(guild_id)
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    match row {
+        Some(row) => {
+            let json: String = row.try_get("saved_roles")?;
+            Ok(Some(serde_json::from_str(&json)?))
+        }
+        None => Ok(None),
+    }
+}
+
+/// 隔離レコード（保存ロール＋監査情報）。解除失敗時の復旧に使う。
+#[derive(Debug, Clone)]
+pub struct QuarantineRecord {
+    pub saved_roles: Vec<i64>,
+    pub reason: Option<String>,
+    pub author_id: i64,
+    pub created_at: i64,
+}
+
+pub async fn get_quarantine_record(
+    pool: &SqlitePool,
+    guild_id: i64,
+    user_id: i64,
+) -> Result<Option<QuarantineRecord>, Error> {
     let row = sqlx::query(
-        "SELECT saved_roles FROM quarantine WHERE guild_id = ?1 AND user_id = ?2",
+        "SELECT saved_roles, reason, author_id, created_at FROM quarantine \
+         WHERE guild_id = ?1 AND user_id = ?2",
     )
     .bind(guild_id)
     .bind(user_id)
@@ -1074,8 +1078,14 @@ pub async fn get_quarantine(
     .await?;
     match row {
         Some(row) => {
+            use sqlx::Row;
             let json: String = row.try_get("saved_roles")?;
-            Ok(Some(serde_json::from_str(&json)?))
+            Ok(Some(QuarantineRecord {
+                saved_roles: serde_json::from_str(&json)?,
+                reason: row.try_get("reason")?,
+                author_id: row.try_get("author_id")?,
+                created_at: row.try_get("created_at")?,
+            }))
         }
         None => Ok(None),
     }
@@ -1092,6 +1102,78 @@ pub async fn delete_quarantine(
         .bind(user_id)
         .execute(pool)
         .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// ロックダウン前の @everyone 上書き状態。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChannelLockState {
+    pub had_overwrite: bool,
+    pub prev_allow_bits: i64,
+    pub prev_deny_bits: i64,
+}
+
+pub async fn get_channel_lock_state(
+    pool: &SqlitePool,
+    guild_id: i64,
+    channel_id: i64,
+) -> Result<Option<ChannelLockState>, Error> {
+    let row = sqlx::query(
+        "SELECT had_overwrite, prev_allow_bits, prev_deny_bits FROM channel_lock_state \
+         WHERE guild_id = ?1 AND channel_id = ?2",
+    )
+    .bind(guild_id)
+    .bind(channel_id)
+    .fetch_optional(pool)
+    .await?;
+    match row {
+        Some(row) => {
+            use sqlx::Row;
+            Ok(Some(ChannelLockState {
+                had_overwrite: row.get::<i64, _>(0) != 0,
+                prev_allow_bits: row.get::<i64, _>(1),
+                prev_deny_bits: row.get::<i64, _>(2),
+            }))
+        }
+        None => Ok(None),
+    }
+}
+
+pub async fn upsert_channel_lock_state(
+    pool: &SqlitePool,
+    guild_id: i64,
+    channel_id: i64,
+    state: &ChannelLockState,
+) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO channel_lock_state (guild_id, channel_id, had_overwrite, prev_allow_bits, prev_deny_bits) \
+         VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT(guild_id, channel_id) DO UPDATE SET \
+         had_overwrite = excluded.had_overwrite, \
+         prev_allow_bits = excluded.prev_allow_bits, \
+         prev_deny_bits = excluded.prev_deny_bits",
+    )
+    .bind(guild_id)
+    .bind(channel_id)
+    .bind(state.had_overwrite as i64)
+    .bind(state.prev_allow_bits)
+    .bind(state.prev_deny_bits)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn delete_channel_lock_state(
+    pool: &SqlitePool,
+    guild_id: i64,
+    channel_id: i64,
+) -> Result<bool, Error> {
+    let result =
+        sqlx::query("DELETE FROM channel_lock_state WHERE guild_id = ?1 AND channel_id = ?2")
+            .bind(guild_id)
+            .bind(channel_id)
+            .execute(pool)
+            .await?;
     Ok(result.rows_affected() > 0)
 }
 
@@ -1398,11 +1480,18 @@ mod tests {
         assert_eq!(warns.len(), 2);
 
         // 理由の書き換えと有効/無効
-        assert!(update_mod_case_reason(&pool, id1, Some("edited"))
-            .await
-            .unwrap());
+        assert!(
+            update_mod_case_reason(&pool, id1, Some("edited"))
+                .await
+                .unwrap()
+        );
         assert_eq!(
-            get_mod_case(&pool, id1).await.unwrap().unwrap().reason.as_deref(),
+            get_mod_case(&pool, id1)
+                .await
+                .unwrap()
+                .unwrap()
+                .reason
+                .as_deref(),
             Some("edited")
         );
         assert!(set_mod_case_active(&pool, id1, false).await.unwrap());
@@ -1436,8 +1525,12 @@ mod tests {
         let id = insert_mod_note(&pool, 1, 10, 99, "様子見", 100)
             .await
             .unwrap();
-        insert_mod_note(&pool, 1, 10, 98, "二件目", 200).await.unwrap();
-        insert_mod_note(&pool, 1, 20, 99, "別人", 300).await.unwrap();
+        insert_mod_note(&pool, 1, 10, 98, "二件目", 200)
+            .await
+            .unwrap();
+        insert_mod_note(&pool, 1, 20, 99, "別人", 300)
+            .await
+            .unwrap();
 
         let notes = list_mod_notes(&pool, 1, 10).await.unwrap();
         assert_eq!(notes.len(), 2);
@@ -1500,8 +1593,12 @@ mod tests {
         record_member_invite(&pool, 1, 103, Some(20), Some("b"), false, 130)
             .await
             .unwrap();
-        add_invite_bonus(&pool, 1, 10, 5, None, 99, 140).await.unwrap();
-        add_invite_bonus(&pool, 1, 10, -2, None, 99, 150).await.unwrap();
+        add_invite_bonus(&pool, 1, 10, 5, None, 99, 140)
+            .await
+            .unwrap();
+        add_invite_bonus(&pool, 1, 10, -2, None, 99, 150)
+            .await
+            .unwrap();
 
         let counts = invite_counts(&pool, 1, 10).await.unwrap();
         assert_eq!(
@@ -1537,7 +1634,9 @@ mod tests {
         record_member_invite(&pool, 1, 102, Some(20), None, false, 100)
             .await
             .unwrap();
-        add_invite_bonus(&pool, 1, 20, 3, None, 99, 100).await.unwrap();
+        add_invite_bonus(&pool, 1, 20, 3, None, 99, 100)
+            .await
+            .unwrap();
 
         let board = invite_leaderboard(&pool, 1, 10, 0).await.unwrap();
         assert_eq!(board.len(), 2);
@@ -1556,7 +1655,9 @@ mod tests {
         record_member_invite(&pool, 1, 101, Some(20), None, false, 100)
             .await
             .unwrap();
-        add_invite_bonus(&pool, 1, 10, 5, None, 99, 100).await.unwrap();
+        add_invite_bonus(&pool, 1, 10, 5, None, 99, 100)
+            .await
+            .unwrap();
 
         reset_invites(&pool, 1, Some(10)).await.unwrap();
         assert_eq!(invite_counts(&pool, 1, 10).await.unwrap().total(), 0);

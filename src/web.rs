@@ -1,11 +1,11 @@
 pub mod auth;
 pub mod pages;
 
+use crate::Error;
 use crate::config::Config;
 use crate::settings::Settings;
-use crate::Error;
-use axum::routing::{get, post};
 use axum::Router;
+use axum::routing::{get, post};
 use poise::serenity_prelude as serenity;
 use sqlx::SqlitePool;
 use std::sync::Arc;
@@ -98,7 +98,7 @@ button.subtle {{ background: #3a3b40; }}
 <a href="/levels">レベル</a>
 <a href="/invites">招待</a>
 <a href="/quarantine">隔離中</a>
-<span class="user">{user} <a href="/auth/logout">ログアウト</a></span>
+<span class="user">{user} <form method="post" action="/auth/logout" style="display:inline"><button class="subtle" type="submit">ログアウト</button></form></span>
 </header>
 <main>
 <h1>{title}</h1>
@@ -141,7 +141,7 @@ pub fn router(state: WebState) -> Router {
         .route("/", get(pages::home))
         .route("/auth/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
-        .route("/auth/logout", get(auth::logout))
+        .route("/auth/logout", post(auth::logout))
         .route("/settings", get(pages::settings_index))
         .route(
             "/settings/{module}",
@@ -161,7 +161,10 @@ pub fn router(state: WebState) -> Router {
 /// Dashboard サーバーを起動する（戻らない）。
 pub async fn serve(state: WebState, bind: &str) -> Result<(), Error> {
     let listener = tokio::net::TcpListener::bind(bind).await?;
-    tracing::info!("Dashboard を起動しました: {bind}（公開 URL: {}）", state.public_url);
+    tracing::info!(
+        "Dashboard を起動しました: {bind}（公開 URL: {}）",
+        state.public_url
+    );
     axum::serve(listener, router(state)).await?;
     Ok(())
 }
@@ -174,7 +177,14 @@ mod tests {
     use tower::ServiceExt;
 
     async fn test_state() -> WebState {
-        let dir = std::env::temp_dir().join(format!("ayanamist-web-test-{}", std::process::id()));
+        // テストごとに一意なディレクトリにする。同じ DB ファイルを共有すると
+        // 並行実行でマイグレーションが競合して失敗する。
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "ayanamist-web-test-{}-{unique}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("test.db");
         let pool = crate::db::connect(db_path.to_str().unwrap()).await.unwrap();
@@ -238,9 +248,6 @@ mod tests {
             .await
             .unwrap();
         assert!(response.status().is_redirection());
-        assert_eq!(
-            response.headers().get("location").unwrap(),
-            "/auth/login"
-        );
+        assert_eq!(response.headers().get("location").unwrap(), "/auth/login");
     }
 }

@@ -87,11 +87,23 @@ pub async fn apply_ranks(
         return Ok(());
     }
     let member = guild_id.member(ctx, UserId::new(user_id)).await?;
+    // 付与直前の再検証: 修正前に保存された行や権限変更後のロールを弾く
+    let candidates: Vec<RoleId> = ranks
+        .iter()
+        .map(|(id, _)| RoleId::new(*id as u64))
+        .collect();
+    let grantable = crate::roles::filter_grantable_roles(ctx, guild_id, &candidates).await;
     for (role_id, threshold) in ranks {
         let role_id = RoleId::new(role_id as u64);
-        if counts.valid >= threshold && !member.roles.contains(&role_id) {
+        if counts.valid >= threshold
+            && grantable.contains(&role_id)
+            && !member.roles.contains(&role_id)
+        {
             member.add_role(ctx, role_id).await?;
-            tracing::info!("招待ランク: user {user_id} にロール {role_id} を付与（valid {}）", counts.valid);
+            tracing::info!(
+                "招待ランク: user {user_id} にロール {role_id} を付与（valid {}）",
+                counts.valid
+            );
         }
     }
     Ok(())
@@ -114,6 +126,10 @@ pub async fn handle_member_add(
     let joined_at = member
         .joined_at
         .map_or_else(db::now_unix, |t| t.timestamp());
+
+    // 帰属処理を直列化する。同時参加があると招待一覧の差分（uses の増分）を
+    // 取り違えて別人の招待に付け替えてしまうため。
+    let _join_guard = data.invite_cache.join_lock.lock().await;
 
     // 使われた招待の推定（取得に失敗したら「不明」として続行）
     let mut used: Option<(String, CachedInvite)> = None;
@@ -290,10 +306,8 @@ pub async fn handle_invite_create(
     if guild_id != Some(data.config.guild.guild_id) {
         return Ok(());
     }
-    data.invite_cache.insert(
-        code.to_string(),
-        CachedInvite { inviter_id, uses },
-    );
+    data.invite_cache
+        .insert(code.to_string(), CachedInvite { inviter_id, uses });
     db::upsert_invite_cache(
         &data.db,
         data.config.guild.guild_id.get() as i64,

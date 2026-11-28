@@ -15,3 +15,8 @@ channel_id = 1000000000000000000
 
 [database]
 path = "data/bot.db"
+# Dashboard（任意）。秘密情報は環境変数で渡す（readme の「環境変数」参照）
+[dashboard]
+enabled = false
+bind = "127.0.0.1:8080"
+# public_url = "https://bot.example.com"

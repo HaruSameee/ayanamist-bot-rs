@@ -65,11 +65,7 @@ pub async fn dm_notify(
 }
 
 /// ケースをモドログチャンネルへ投稿する。未設定なら何もしない。
-pub async fn post_case_log(
-    http: &serenity::Http,
-    settings: &ModerationSettings,
-    case: &ModCase,
-) {
+pub async fn post_case_log(http: &serenity::Http, settings: &ModerationSettings, case: &ModCase) {
     let Some(channel_id) = settings.log_channel_id else {
         return;
     };
@@ -84,10 +80,24 @@ pub async fn post_case_log(
         .field("実行者", moderator, true)
         .field(
             "理由",
-            case.reason.as_deref().unwrap_or("（理由なし）"),
+            // フィールド値の上限は1024字。長い理由で送信が失敗しないよう切り詰める
+            case.reason
+                .as_deref()
+                .map(|reason| {
+                    if reason.chars().count() > 1000 {
+                        let mut out: String = reason.chars().take(1000).collect();
+                        out.push('…');
+                        out
+                    } else {
+                        reason.to_string()
+                    }
+                })
+                .unwrap_or_else(|| "（理由なし）".to_string()),
             false,
         )
-        .timestamp(Timestamp::from_unix_timestamp(case.created_at).unwrap_or_else(|_| Timestamp::now()));
+        .timestamp(
+            Timestamp::from_unix_timestamp(case.created_at).unwrap_or_else(|_| Timestamp::now()),
+        );
     if case.points > 0 {
         embed = embed.field("ポイント", case.points.to_string(), true);
     }
@@ -130,8 +140,7 @@ pub async fn untimeout_member(
     member
         .edit(
             http,
-            serenity::EditMember::new()
-                .disable_communication_until_datetime(Timestamp::now()),
+            serenity::EditMember::new().disable_communication_until_datetime(Timestamp::now()),
         )
         .await?;
     Ok(())

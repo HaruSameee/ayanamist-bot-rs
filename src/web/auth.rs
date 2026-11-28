@@ -1,7 +1,7 @@
 use crate::db;
 use crate::web::{self, WebState};
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use hmac::{Hmac, Mac};
 use poise::serenity_prelude as serenity;
@@ -31,7 +31,11 @@ fn b64url_encode(data: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
     for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
         out.push(ALPHABET[(n >> 18) as usize & 63] as char);
         out.push(ALPHABET[(n >> 12) as usize & 63] as char);
@@ -83,6 +87,41 @@ fn sign(secret: &[u8], payload_b64: &str) -> String {
     hex_encode(&mac.finalize().into_bytes())
 }
 
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    // 非 ASCII が混ざると &text[i..i + 2] のスライスが境界で panic するため弾く
+    if !text.is_ascii() || !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// 署名を定数時間で検証する（`!=` 比較はタイミング攻撃に弱いため）。
+fn mac_verify(secret: &[u8], payload: &str, signature_hex: &str) -> bool {
+    let Some(signature) = hex_decode(signature_hex) else {
+        return false;
+    };
+    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC は任意長の鍵を受け付ける");
+    mac.update(payload.as_bytes());
+    mac.verify_slice(&signature).is_ok()
+}
+
+/// フォーム用 CSRF トークン（セッションのユーザーに紐付く HMAC）。
+pub fn csrf_token(state: &WebState, uid: u64) -> String {
+    sign(&state.session_secret, &format!("csrf:{uid}"))
+}
+
+/// CSRF トークンの検証（定数時間）。
+pub fn csrf_valid(state: &WebState, user: &SessionUser, provided: &str) -> bool {
+    mac_verify(
+        &state.session_secret,
+        &format!("csrf:{}", user.uid),
+        provided,
+    )
+}
+
 fn make_session_value(state: &WebState, user: &SessionUser) -> String {
     let payload = serde_json::to_string(user).unwrap_or_default();
     let b64 = b64url_encode(payload.as_bytes());
@@ -116,7 +155,7 @@ fn read_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 pub fn current_user(state: &WebState, headers: &HeaderMap) -> Option<SessionUser> {
     let value = read_cookie(headers, SESSION_COOKIE)?;
     let (payload_b64, signature) = value.split_once('.')?;
-    if sign(&state.session_secret, payload_b64) != signature {
+    if !mac_verify(&state.session_secret, payload_b64, signature) {
         return None;
     }
     let payload = b64url_decode(payload_b64)?;
@@ -128,9 +167,106 @@ pub fn current_user(state: &WebState, headers: &HeaderMap) -> Option<SessionUser
 }
 
 /// ログイン必須ページ用。未ログインならログイン画面へリダイレクトする。
+#[allow(clippy::result_large_err)]
 pub fn require_user(state: &WebState, headers: &HeaderMap) -> Result<SessionUser, Response> {
-    current_user(state, headers)
-        .ok_or_else(|| Redirect::to("/auth/login").into_response())
+    current_user(state, headers).ok_or_else(|| Redirect::to("/auth/login").into_response())
+}
+
+/// Dashboard のアクセスレベル。セッションではなく、その時点の
+/// Discord 側の状態（Bot トークン経由）で判定する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AccessLevel {
+    None,
+    Staff,
+    Admin,
+}
+
+/// ユーザーの現在のアクセスレベルを実地に判定する。
+/// オーナーと ADMINISTRATOR は Admin、スタッフロールと MODERATE_MEMBERS は Staff。
+pub async fn access_level(state: &WebState, uid: u64) -> AccessLevel {
+    let guild_id = serenity::GuildId::new(state.guild_id());
+    let user_id = serenity::UserId::new(uid);
+    let Ok(guild) = state.http.get_guild(guild_id).await else {
+        return AccessLevel::None;
+    };
+    if guild.owner_id == user_id {
+        return AccessLevel::Admin;
+    }
+    let Ok(member) = guild_id.member(state.http.as_ref(), user_id).await else {
+        return AccessLevel::None;
+    };
+    let mut permissions = guild
+        .roles
+        .get(&serenity::RoleId::new(state.guild_id()))
+        .map(|role| role.permissions)
+        .unwrap_or(serenity::Permissions::empty());
+    for role_id in &member.roles {
+        if let Some(role) = guild.roles.get(role_id) {
+            permissions |= role.permissions;
+        }
+    }
+    if permissions.contains(serenity::Permissions::ADMINISTRATOR) {
+        return AccessLevel::Admin;
+    }
+    if member.roles.contains(&state.config.guild.staff_role_id)
+        || permissions.contains(serenity::Permissions::MODERATE_MEMBERS)
+    {
+        return AccessLevel::Staff;
+    }
+    AccessLevel::None
+}
+
+fn forbidden_page() -> Response {
+    error_page(
+        StatusCode::FORBIDDEN,
+        "この操作には管理者権限（サーバーオーナーまたは ADMINISTRATOR）が必要です",
+    )
+}
+
+/// 設定の書き換え用: セッションに加え、その時点の権限も実地で確認する。
+/// スタッフを外された後の古いセッションで設定を書き換えられないようにするため。
+#[allow(clippy::result_large_err)]
+pub async fn require_admin(state: &WebState, headers: &HeaderMap) -> Result<SessionUser, Response> {
+    let user = require_user(state, headers)?;
+    if access_level(state, user.uid).await == AccessLevel::Admin {
+        Ok(user)
+    } else {
+        Err(forbidden_page())
+    }
+}
+
+/// サーバーオーナー本人だけを確認する。security モジュールの保存用:
+/// 乗っ取られた管理者が Anti-Nuke を切ったり自分を信頼リストへ入れたり
+/// できないよう、ADMINISTRATOR では足りない操作に使う。
+#[allow(clippy::result_large_err)]
+pub async fn require_owner(state: &WebState, headers: &HeaderMap) -> Result<SessionUser, Response> {
+    let user = require_user(state, headers)?;
+    let guild = state
+        .http
+        .get_guild(serenity::GuildId::new(state.guild_id()))
+        .await;
+    if guild.is_ok_and(|guild| guild.owner_id.get() == user.uid) {
+        Ok(user)
+    } else {
+        Err(error_page(
+            StatusCode::FORBIDDEN,
+            "この操作はサーバーオーナーのみが行えます",
+        ))
+    }
+}
+
+/// ケース編集などの書き込み用: スタッフ以上を実地で確認する。
+#[allow(clippy::result_large_err)]
+pub async fn require_staff_live(
+    state: &WebState,
+    headers: &HeaderMap,
+) -> Result<SessionUser, Response> {
+    let user = require_user(state, headers)?;
+    if access_level(state, user.uid).await >= AccessLevel::Staff {
+        Ok(user)
+    } else {
+        Err(forbidden_page())
+    }
 }
 
 fn error_page(status: StatusCode, message: &str) -> Response {
@@ -138,7 +274,10 @@ fn error_page(status: StatusCode, message: &str) -> Response {
         status,
         Html(web::plain_page(
             "エラー",
-            &format!("<p class=\"error\">{}</p><p><a href=\"/\">トップへ</a></p>", web::esc(message)),
+            &format!(
+                "<p class=\"error\">{}</p><p><a href=\"/\">トップへ</a></p>",
+                web::esc(message)
+            ),
         )),
     )
         .into_response()
@@ -199,12 +338,10 @@ pub async fn callback(
         .send()
         .await;
     let access_token = match token_response {
-        Ok(resp) if resp.status().is_success() => {
-            match resp.json::<serde_json::Value>().await {
-                Ok(json) => json["access_token"].as_str().map(str::to_string),
-                Err(_) => None,
-            }
-        }
+        Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
+            Ok(json) => json["access_token"].as_str().map(str::to_string),
+            Err(_) => None,
+        },
         _ => None,
     };
     let Some(access_token) = access_token else {
@@ -227,42 +364,13 @@ pub async fn callback(
     let Some(uid) = me_json["id"].as_str().and_then(|id| id.parse::<u64>().ok()) else {
         return error_page(StatusCode::BAD_GATEWAY, "ユーザーIDの解析に失敗しました");
     };
-    let name = me_json["username"].as_str().unwrap_or("unknown").to_string();
+    let name = me_json["username"]
+        .as_str()
+        .unwrap_or("unknown")
+        .to_string();
 
     // スタッフ判定（Bot トークンで対象ギルドのメンバー情報を引く）
-    let guild_id = serenity::GuildId::new(state.guild_id());
-    let user_id = serenity::UserId::new(uid);
-    let is_owner = state
-        .http
-        .get_guild(guild_id)
-        .await
-        .is_ok_and(|guild| guild.owner_id == user_id);
-    let member = guild_id.member(state.http.as_ref(), user_id).await;
-    let has_staff_role = member
-        .as_ref()
-        .is_ok_and(|member| member.roles.contains(&state.config.guild.staff_role_id));
-    let allowed = if is_owner || has_staff_role {
-        true
-    } else {
-        match (state.http.get_guild(guild_id).await, member) {
-            (Ok(guild), Ok(member)) => {
-                let mut permissions = guild
-                    .roles
-                    .get(&serenity::RoleId::new(state.guild_id()))
-                    .map(|role| role.permissions)
-                    .unwrap_or(serenity::Permissions::empty());
-                for role_id in &member.roles {
-                    if let Some(role) = guild.roles.get(role_id) {
-                        permissions |= role.permissions;
-                    }
-                }
-                permissions.contains(serenity::Permissions::ADMINISTRATOR)
-                    || permissions.contains(serenity::Permissions::MODERATE_MEMBERS)
-            }
-            _ => false,
-        }
-    };
-    if !allowed {
+    if access_level(&state, uid).await == AccessLevel::None {
         return error_page(
             StatusCode::FORBIDDEN,
             "このギルドのスタッフ権限がないため、Dashboard を利用できません",
@@ -287,7 +395,7 @@ pub async fn callback(
     response
 }
 
-/// GET /auth/logout — セッションを破棄する。
+/// POST /auth/logout — セッションを破棄する。
 pub async fn logout(State(state): State<WebState>) -> Response {
     let mut response = Redirect::to("/").into_response();
     response.headers_mut().append(
@@ -312,7 +420,14 @@ mod tests {
 
     #[test]
     fn b64url_roundtrip() {
-        for input in [&b""[..], b"a", b"ab", b"abc", b"hello world", &[0u8, 255, 128, 64]] {
+        for input in [
+            &b""[..],
+            b"a",
+            b"ab",
+            b"abc",
+            b"hello world",
+            &[0u8, 255, 128, 64],
+        ] {
             let encoded = b64url_encode(input);
             assert_eq!(b64url_decode(&encoded).unwrap(), input);
         }

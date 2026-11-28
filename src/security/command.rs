@@ -1,6 +1,6 @@
 use crate::db;
 use crate::moderation::{self, ModerationSettings};
-use crate::security::{self, ModAction, MODULE};
+use crate::security::{self, MODULE, ModAction};
 use crate::{Context, Error};
 use poise::serenity_prelude as serenity;
 use serenity::{
@@ -22,6 +22,15 @@ pub async fn quarantine(
     #[description = "理由"] reason: Option<String>,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    if let Err(message) = crate::roles::check_target_hierarchy(ctx, guild_id, user.user.id).await {
+        ctx.send(
+            poise::CreateReply::default()
+                .content(message)
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    }
     let data = ctx.data();
     let reason_ref = reason.as_deref().unwrap_or("手動隔離");
     security::quarantine::quarantine_member(
@@ -49,8 +58,12 @@ pub async fn quarantine(
         &case,
     )
     .await;
-    ctx.say(format!("<@{}> を隔離しました（ケース #{}）", user.user.id.get(), case.id))
-        .await?;
+    ctx.say(format!(
+        "<@{}> を隔離しました（ケース #{}）",
+        user.user.id.get(),
+        case.id
+    ))
+    .await?;
     Ok(())
 }
 
@@ -61,6 +74,15 @@ pub async fn unquarantine(
     #[description = "対象メンバー"] user: serenity::Member,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    if let Err(message) = crate::roles::check_target_hierarchy(ctx, guild_id, user.user.id).await {
+        ctx.send(
+            poise::CreateReply::default()
+                .content(message)
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    }
     let data = ctx.data();
     if !security::quarantine::release_member(ctx.serenity_context(), data, guild_id, user.user.id)
         .await?
@@ -89,8 +111,12 @@ pub async fn unquarantine(
         &case,
     )
     .await;
-    ctx.say(format!("<@{}> の隔離を解除しました（ケース #{}）", user.user.id.get(), case.id))
-        .await?;
+    ctx.say(format!(
+        "<@{}> の隔離を解除しました（ケース #{}）",
+        user.user.id.get(),
+        case.id
+    ))
+    .await?;
     Ok(())
 }
 
@@ -157,43 +183,95 @@ pub async fn heat(
     Ok(())
 }
 
-/// チャンネルのロック状態を切り替える。
-async fn set_lock(
-    ctx: Context<'_>,
-    channel: &GuildChannel,
-    locked: bool,
-) -> Result<(), Error> {
+/// チャンネルのロック状態を切り替える。切り替えたら true。
+///
+/// ロック時は @everyone 上書きの元の状態を DB に保存し、解除時はそれを
+/// 正確に復元する。元から発言禁止だったチャンネル（お知らせ等）を
+/// 解除で解放してしまう事故を防ぐため、保存が無いチャンネルの解除は
+/// 何もしない。
+async fn set_lock(ctx: Context<'_>, channel: &GuildChannel, locked: bool) -> Result<bool, Error> {
+    let data = ctx.data();
+    let guild_id = channel.guild_id.get() as i64;
+    let channel_id = channel.id.get() as i64;
     let everyone = RoleId::new(channel.guild_id.get());
     let mut overwrites = channel.permission_overwrites.clone();
-    let mut found = false;
-    for overwrite in &mut overwrites {
-        if overwrite.kind == PermissionOverwriteType::Role(everyone) {
-            found = true;
-            if locked {
+    let existing = overwrites
+        .iter()
+        .find(|o| o.kind == PermissionOverwriteType::Role(everyone));
+
+    if locked {
+        // 既にロック中なら元の保存を上書きしない（二重ロックで復元先を失わない）
+        if db::get_channel_lock_state(&data.db, guild_id, channel_id)
+            .await?
+            .is_none()
+        {
+            let state = db::ChannelLockState {
+                had_overwrite: existing.is_some(),
+                prev_allow_bits: existing.map(|o| o.allow.bits() as i64).unwrap_or(0),
+                prev_deny_bits: existing.map(|o| o.deny.bits() as i64).unwrap_or(0),
+            };
+            db::upsert_channel_lock_state(&data.db, guild_id, channel_id, &state).await?;
+        }
+        match overwrites
+            .iter_mut()
+            .find(|o| o.kind == PermissionOverwriteType::Role(everyone))
+        {
+            Some(overwrite) => {
                 overwrite.deny |= Permissions::SEND_MESSAGES;
                 overwrite.allow &= !Permissions::SEND_MESSAGES;
-            } else {
-                overwrite.deny &= !Permissions::SEND_MESSAGES;
+            }
+            None => overwrites.push(PermissionOverwrite {
+                allow: Permissions::empty(),
+                deny: Permissions::SEND_MESSAGES,
+                kind: PermissionOverwriteType::Role(everyone),
+            }),
+        }
+    } else {
+        let Some(state) = db::get_channel_lock_state(&data.db, guild_id, channel_id).await? else {
+            return Ok(false); // bot がロックした記録が無いチャンネルは触らない
+        };
+        // 復元するのは SEND_MESSAGES のビットだけにする。ロック中に管理者が
+        // 変えた他の権限ビットまで保存時点の値へ戻すと、その変更が消えてしまう。
+        let send = Permissions::SEND_MESSAGES;
+        let current = existing.cloned();
+        overwrites.retain(|o| o.kind != PermissionOverwriteType::Role(everyone));
+        let (mut allow, mut deny) = match &current {
+            Some(o) => (o.allow, o.deny),
+            None => (Permissions::empty(), Permissions::empty()),
+        };
+        if state.had_overwrite {
+            let prev_allow = Permissions::from_bits_truncate(state.prev_allow_bits as u64);
+            let prev_deny = Permissions::from_bits_truncate(state.prev_deny_bits as u64);
+            allow = (allow & !send) | (prev_allow & send);
+            deny = (deny & !send) | (prev_deny & send);
+            overwrites.push(PermissionOverwrite {
+                allow,
+                deny,
+                kind: PermissionOverwriteType::Role(everyone),
+            });
+        } else {
+            // 元々上書きが無かったチャンネル: ロックで付けた SEND の deny を外す。
+            // 他のビットが残っていれば上書き自体は残し、空なら付けない（= 削除）。
+            allow &= !send;
+            deny &= !send;
+            if !allow.is_empty() || !deny.is_empty() {
+                overwrites.push(PermissionOverwrite {
+                    allow,
+                    deny,
+                    kind: PermissionOverwriteType::Role(everyone),
+                });
             }
         }
+        db::delete_channel_lock_state(&data.db, guild_id, channel_id).await?;
     }
-    if locked && !found {
-        overwrites.push(PermissionOverwrite {
-            allow: Permissions::empty(),
-            deny: Permissions::SEND_MESSAGES,
-            kind: PermissionOverwriteType::Role(everyone),
-        });
-    }
-    overwrites.retain(|overwrite| {
-        !(overwrite.kind == PermissionOverwriteType::Role(everyone)
-            && overwrite.allow.is_empty()
-            && overwrite.deny.is_empty())
-    });
     let mut channel = channel.clone();
     channel
-        .edit(ctx.serenity_context(), EditChannel::new().permissions(overwrites))
+        .edit(
+            ctx.serenity_context(),
+            EditChannel::new().permissions(overwrites),
+        )
         .await?;
-    Ok(())
+    Ok(true)
 }
 
 /// チャンネルをロックダウンする（@everyone の発言を禁止）
@@ -234,20 +312,32 @@ pub async fn unlock(
             .cloned()
             .ok_or("チャンネルが見つかりません")?,
     };
-    set_lock(ctx, &target, false).await?;
-    ctx.say(format!("🔓 <#{}> のロックダウンを解除しました", target.id.get()))
+    if set_lock(ctx, &target, false).await? {
+        ctx.say(format!(
+            "🔓 <#{}> のロックダウンを解除しました",
+            target.id.get()
+        ))
         .await?;
+    } else {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("このチャンネルは bot によってロックダウンされていません。")
+                .ephemeral(true),
+        )
+        .await?;
+    }
     Ok(())
 }
 
 /// 全テキストチャンネルをロックダウンする
 #[poise::command(slash_command, guild_only)]
 pub async fn lockdownall(ctx: Context<'_>) -> Result<(), Error> {
+    ctx.defer().await?;
     let guild = ctx.guild().ok_or("ギルド内でのみ使えます")?.clone();
     let mut count = 0;
     for channel in guild.channels.values() {
         if matches!(channel.kind, ChannelType::Text | ChannelType::News)
-            && set_lock(ctx, channel, true).await.is_ok()
+            && matches!(set_lock(ctx, channel, true).await, Ok(true))
         {
             count += 1;
         }
@@ -260,17 +350,20 @@ pub async fn lockdownall(ctx: Context<'_>) -> Result<(), Error> {
 /// 全テキストチャンネルのロックダウンを解除する
 #[poise::command(slash_command, guild_only)]
 pub async fn unlockall(ctx: Context<'_>) -> Result<(), Error> {
+    ctx.defer().await?;
     let guild = ctx.guild().ok_or("ギルド内でのみ使えます")?.clone();
     let mut count = 0;
     for channel in guild.channels.values() {
         if matches!(channel.kind, ChannelType::Text | ChannelType::News)
-            && set_lock(ctx, channel, false).await.is_ok()
+            && matches!(set_lock(ctx, channel, false).await, Ok(true))
         {
             count += 1;
         }
     }
-    ctx.say(format!("🔓 {count} 件のチャンネルのロックダウンを解除しました"))
-        .await?;
+    ctx.say(format!(
+        "🔓 {count} 件のチャンネルのロックダウンを解除しました"
+    ))
+    .await?;
     Ok(())
 }
 
@@ -293,11 +386,12 @@ pub async fn lockdownjoin(
     let data = ctx.data();
     let mut settings = security::settings(data);
     settings.join_lockdown = action;
-    data.settings
-        .set(guild_id.get(), MODULE, &settings)
-        .await?;
-    ctx.say(format!("参加ロックダウンを「{}」に設定しました", action.label()))
-        .await?;
+    data.settings.set(guild_id.get(), MODULE, &settings).await?;
+    ctx.say(format!(
+        "参加ロックダウンを「{}」に設定しました",
+        action.label()
+    ))
+    .await?;
     Ok(())
 }
 

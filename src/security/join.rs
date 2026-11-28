@@ -25,11 +25,7 @@ pub async fn handle_member_add(
         .get(&guild_id.get())
         .is_some_and(|until| *until > now);
     if raid.enabled {
-        let mut joins = data
-            .security_state
-            .joins
-            .entry(guild_id.get())
-            .or_default();
+        let mut joins = data.security_state.joins.entry(guild_id.get()).or_default();
         joins.push_back(now);
         while joins.front().is_some_and(|t| *t <= now - raid.window_secs) {
             joins.pop_front();
@@ -106,16 +102,13 @@ pub async fn handle_member_add(
     } else if user.avatar.is_none() && gate.no_avatar_action != ModAction::None {
         Some((gate.no_avatar_action, "アバター未設定"))
     } else if gate.username_word_action != ModAction::None
-        && gate
-            .username_wordlist
-            .iter()
-            .any(|word| {
-                !word.is_empty()
-                    && user
-                        .name
-                        .to_ascii_lowercase()
-                        .contains(&word.to_ascii_lowercase())
-            })
+        && gate.username_wordlist.iter().any(|word| {
+            !word.is_empty()
+                && user
+                    .name
+                    .to_ascii_lowercase()
+                    .contains(&word.to_ascii_lowercase())
+        })
     {
         Some((gate.username_word_action, "ユーザー名に禁止単語"))
     } else {

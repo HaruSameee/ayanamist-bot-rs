@@ -214,7 +214,10 @@ pub async fn handle_modal(
             interaction.defer_ephemeral(ctx).await?;
             let member = guild_id.member(ctx, user_id).await?;
             member
-                .add_role(ctx, data.config.verify.verify_role_id)
+                .add_role(
+                    ctx,
+                    serenity::RoleId::new(crate::verify::settings(data).verify_role_id),
+                )
                 .await?;
 
             let embed = serenity::CreateEmbed::new()

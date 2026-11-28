@@ -72,11 +72,22 @@ pub async fn apply_level_roles(
         return Ok(());
     }
     let member = guild_id.member(ctx, user_id).await?;
+    // 付与直前の再検証: 修正前に保存された行や権限変更後のロールを弾く
+    let candidates: Vec<RoleId> = roles
+        .iter()
+        .map(|(id, _)| RoleId::new(*id as u64))
+        .collect();
+    let grantable = crate::roles::filter_grantable_roles(ctx, guild_id, &candidates).await;
     for (role_id, required) in roles {
         let role_id = RoleId::new(role_id as u64);
-        if level >= required && !member.roles.contains(&role_id) {
+        if level >= required && grantable.contains(&role_id) && !member.roles.contains(&role_id) {
             member.add_role(ctx, role_id).await?;
-            tracing::info!("レベルロール: user {} にロール {} を付与（レベル {}）", user_id.get(), role_id.get(), level);
+            tracing::info!(
+                "レベルロール: user {} にロール {} を付与（レベル {}）",
+                user_id.get(),
+                role_id.get(),
+                level
+            );
         }
     }
     Ok(())
@@ -133,7 +144,10 @@ pub async fn handle_message(
     if !settings.enabled {
         return Ok(());
     }
-    if settings.excluded_channel_ids.contains(&msg.channel_id.get()) {
+    if settings
+        .excluded_channel_ids
+        .contains(&msg.channel_id.get())
+    {
         return Ok(());
     }
     if let Some(member) = &msg.member
@@ -146,14 +160,17 @@ pub async fn handle_message(
     }
 
     let now = db::now_unix();
-    let state = db::get_user_xp(&data.db, guild_id.get() as i64, msg.author.id.get() as i64)
-        .await?;
+    let state =
+        db::get_user_xp(&data.db, guild_id.get() as i64, msg.author.id.get() as i64).await?;
     if now - state.last_message_at < settings.message_cooldown_secs {
         return Ok(());
     }
     let amount = {
+        // min > max の設定が入っていても panic させない（Dashboard 側でも検証する）
+        let lo = settings.message_xp_min.min(settings.message_xp_max);
+        let hi = settings.message_xp_min.max(settings.message_xp_max);
         let mut rng = rand::thread_rng();
-        rng.gen_range(settings.message_xp_min..=settings.message_xp_max)
+        rng.gen_range(lo..=hi)
     };
     let total = db::add_user_xp(
         &data.db,
@@ -169,8 +186,7 @@ pub async fn handle_message(
         new_level: levels::level_from_xp(total),
     };
     if grant.leveled_up() {
-        if let Err(e) =
-            apply_level_roles(ctx, data, guild_id, msg.author.id, grant.new_level).await
+        if let Err(e) = apply_level_roles(ctx, data, guild_id, msg.author.id, grant.new_level).await
         {
             tracing::warn!("レベルロールの付与に失敗: {e}");
         }
