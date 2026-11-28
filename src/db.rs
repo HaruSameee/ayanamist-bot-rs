@@ -875,6 +875,162 @@ pub async fn delete_invite_rank(
     Ok(result.rows_affected() > 0)
 }
 
+/// ユーザーのXP状態。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct UserXp {
+    pub xp: i64,
+    pub last_message_at: i64,
+}
+
+/// ユーザーのXP状態を返す（未記録なら 0）。
+pub async fn get_user_xp(
+    pool: &SqlitePool,
+    guild_id: i64,
+    user_id: i64,
+) -> Result<UserXp, Error> {
+    let row = sqlx::query(
+        "SELECT xp, last_message_at FROM user_xp WHERE guild_id = ?1 AND user_id = ?2",
+    )
+    .bind(guild_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    match row {
+        Some(row) => Ok(UserXp {
+            xp: row.try_get("xp")?,
+            last_message_at: row.try_get("last_message_at")?,
+        }),
+        None => Ok(UserXp::default()),
+    }
+}
+
+/// XP を加算し、新しい合計を返す。last_message_at を渡すとクールダウン時刻も更新する。
+pub async fn add_user_xp(
+    pool: &SqlitePool,
+    guild_id: i64,
+    user_id: i64,
+    amount: i64,
+    last_message_at: Option<i64>,
+) -> Result<i64, Error> {
+    let row = sqlx::query(
+        "INSERT INTO user_xp (guild_id, user_id, xp, last_message_at) VALUES (?1, ?2, ?3, COALESCE(?4, 0)) \
+         ON CONFLICT (guild_id, user_id) DO UPDATE SET xp = xp + excluded.xp, \
+           last_message_at = COALESCE(?4, last_message_at) \
+         RETURNING xp",
+    )
+    .bind(guild_id)
+    .bind(user_id)
+    .bind(amount)
+    .bind(last_message_at)
+    .fetch_one(pool)
+    .await?;
+    Ok(row.try_get("xp")?)
+}
+
+/// XP を絶対値で設定する。
+pub async fn set_user_xp(
+    pool: &SqlitePool,
+    guild_id: i64,
+    user_id: i64,
+    xp: i64,
+) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO user_xp (guild_id, user_id, xp, last_message_at) VALUES (?1, ?2, ?3, 0) \
+         ON CONFLICT (guild_id, user_id) DO UPDATE SET xp = excluded.xp",
+    )
+    .bind(guild_id)
+    .bind(user_id)
+    .bind(xp.max(0))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// XPランキングを降順で返す。
+pub async fn xp_leaderboard(
+    pool: &SqlitePool,
+    guild_id: i64,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<(i64, i64)>, Error> {
+    let rows = sqlx::query(
+        "SELECT user_id, xp FROM user_xp WHERE guild_id = ?1 ORDER BY xp DESC, user_id ASC LIMIT ?2 OFFSET ?3",
+    )
+    .bind(guild_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| Ok((row.try_get("user_id")?, row.try_get("xp")?)))
+        .collect()
+}
+
+/// 自分よりXPが多い人数 + 1（= 順位）を返す。
+pub async fn xp_rank_position(
+    pool: &SqlitePool,
+    guild_id: i64,
+    xp: i64,
+) -> Result<i64, Error> {
+    let row = sqlx::query(
+        "SELECT COUNT(*) AS ahead FROM user_xp WHERE guild_id = ?1 AND xp > ?2",
+    )
+    .bind(guild_id)
+    .bind(xp)
+    .fetch_one(pool)
+    .await?;
+    Ok(row.try_get::<i64, _>("ahead")? + 1)
+}
+
+/// レベルロールを (level 昇順) で返す。
+pub async fn list_level_roles(
+    pool: &SqlitePool,
+    guild_id: i64,
+) -> Result<Vec<(i64, i64)>, Error> {
+    let rows = sqlx::query(
+        "SELECT role_id, level FROM level_roles WHERE guild_id = ?1 ORDER BY level ASC",
+    )
+    .bind(guild_id)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| Ok((row.try_get("role_id")?, row.try_get("level")?)))
+        .collect()
+}
+
+/// レベルロールを追加・更新する。
+pub async fn upsert_level_role(
+    pool: &SqlitePool,
+    guild_id: i64,
+    role_id: i64,
+    level: i64,
+) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO level_roles (guild_id, role_id, level) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (guild_id, role_id) DO UPDATE SET level = excluded.level",
+    )
+    .bind(guild_id)
+    .bind(role_id)
+    .bind(level)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// レベルロールを削除する。
+pub async fn delete_level_role(
+    pool: &SqlitePool,
+    guild_id: i64,
+    role_id: i64,
+) -> Result<bool, Error> {
+    let result = sqlx::query("DELETE FROM level_roles WHERE guild_id = ?1 AND role_id = ?2")
+        .bind(guild_id)
+        .bind(role_id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1317,5 +1473,57 @@ mod tests {
         );
         assert!(delete_invite_rank(&pool, 1, 500).await.unwrap());
         assert!(!delete_invite_rank(&pool, 1, 500).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn user_xp_accumulates_and_tracks_cooldown() {
+        let pool = test_pool().await;
+        assert_eq!(get_user_xp(&pool, 1, 10).await.unwrap(), UserXp::default());
+
+        let total = add_user_xp(&pool, 1, 10, 20, Some(1000)).await.unwrap();
+        assert_eq!(total, 20);
+        // クールダウン時刻を渡さない加算では last_message_at は変わらない
+        let total = add_user_xp(&pool, 1, 10, 50, None).await.unwrap();
+        assert_eq!(total, 70);
+        assert_eq!(
+            get_user_xp(&pool, 1, 10).await.unwrap(),
+            UserXp {
+                xp: 70,
+                last_message_at: 1000,
+            }
+        );
+
+        set_user_xp(&pool, 1, 10, 5).await.unwrap();
+        assert_eq!(get_user_xp(&pool, 1, 10).await.unwrap().xp, 5);
+        // 他ギルドには影響しない
+        assert_eq!(get_user_xp(&pool, 2, 10).await.unwrap().xp, 0);
+    }
+
+    #[tokio::test]
+    async fn xp_leaderboard_and_position() {
+        let pool = test_pool().await;
+        add_user_xp(&pool, 1, 10, 300, None).await.unwrap();
+        add_user_xp(&pool, 1, 20, 900, None).await.unwrap();
+        add_user_xp(&pool, 1, 30, 100, None).await.unwrap();
+
+        let board = xp_leaderboard(&pool, 1, 2, 0).await.unwrap();
+        assert_eq!(board, vec![(20, 900), (10, 300)]);
+        assert_eq!(xp_rank_position(&pool, 1, 900).await.unwrap(), 1);
+        assert_eq!(xp_rank_position(&pool, 1, 300).await.unwrap(), 2);
+        assert_eq!(xp_rank_position(&pool, 1, 50).await.unwrap(), 4);
+    }
+
+    #[tokio::test]
+    async fn level_roles_crud() {
+        let pool = test_pool().await;
+        upsert_level_role(&pool, 1, 500, 10).await.unwrap();
+        upsert_level_role(&pool, 1, 501, 5).await.unwrap();
+        upsert_level_role(&pool, 1, 500, 12).await.unwrap();
+        assert_eq!(
+            list_level_roles(&pool, 1).await.unwrap(),
+            vec![(501, 5), (500, 12)]
+        );
+        assert!(delete_level_role(&pool, 1, 500).await.unwrap());
+        assert!(!delete_level_role(&pool, 1, 500).await.unwrap());
     }
 }

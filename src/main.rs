@@ -5,6 +5,7 @@ mod greeter;
 mod http;
 mod image;
 mod invites;
+mod levels;
 mod logger;
 mod madomagi;
 mod moderation;
@@ -66,6 +67,9 @@ async fn main() -> Result<(), Error> {
             invites::command::leaderboard(),
             invites::command::info(),
             invites::command::ranks(),
+            levels::command::rank(),
+            levels::command::levels(),
+            levels::command::levelroles(),
         ];
 
         let captcha_perm = serenity::Permissions::from_name(
@@ -102,6 +106,11 @@ async fn main() -> Result<(), Error> {
         add_mod(moderation::command::noteadd(), moderate);
         add_mod(moderation::command::notes(), moderate);
         add_mod(moderation::command::notedel(), moderate);
+        add_mod(levels::command::addxp(), moderate);
+        add_mod(levels::command::setxp(), moderate);
+        add_mod(levels::command::levelroleadd(), moderate);
+        add_mod(levels::command::levelroleremove(), moderate);
+        add_mod(levels::command::levelrefresh(), moderate);
         add_mod(invites::command::addinvites(), moderate);
         add_mod(invites::command::removeinvites(), moderate);
         add_mod(invites::command::resetinvites(), moderate);
@@ -127,6 +136,10 @@ async fn main() -> Result<(), Error> {
 
         event_handler: |ctx, event, _framework: poise::FrameworkContext<'_, Data, _>, data| {
             Box::pin(async move {
+                if let serenity::FullEvent::Message { new_message } = event {
+                    levels::handler::handle_message(ctx, data, new_message).await?;
+                }
+
                 if let serenity::FullEvent::GuildMemberAddition { new_member } = event {
                     greeter::handler::handle_member_add(ctx, data, new_member).await?;
                     invites::handler::handle_member_add(ctx, data, new_member).await?;

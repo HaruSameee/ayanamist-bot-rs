@@ -144,6 +144,33 @@ pub async fn play(ctx: Context<'_>) -> Result<(), Error> {
                 tracing::error!("failed to record dareda result: {err}");
             }
 
+            // レベル: 正解者へXPを付与する
+            if let Some(guild_id) = ctx.guild_id() {
+                let amount = crate::levels::handler::settings(data).dareda_xp;
+                match crate::levels::handler::grant_xp(
+                    ctx.serenity_context(),
+                    data,
+                    guild_id,
+                    m.author.id,
+                    amount,
+                )
+                .await
+                {
+                    Ok(Some(grant)) => {
+                        crate::levels::handler::announce_level_up(
+                            ctx.serenity_context(),
+                            data,
+                            Some(ctx.channel_id()),
+                            m.author.id,
+                            &grant,
+                        )
+                        .await;
+                    }
+                    Ok(None) => {}
+                    Err(err) => tracing::warn!("だーれだXPの付与に失敗: {err}"),
+                }
+            }
+
             return Ok(());
         }
 

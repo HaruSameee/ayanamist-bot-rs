@@ -160,6 +160,27 @@ pub async fn handle_member_add(
         tracing::warn!("招待ランクの付与に失敗: {e}");
     }
 
+    // レベル: 有効な招待なら招待者へXPを付与する
+    if !fake && let Some(inviter_id) = inviter_id {
+        let amount = crate::levels::handler::settings(data).invite_xp;
+        match crate::levels::handler::grant_xp(ctx, data, guild_id, UserId::new(inviter_id), amount)
+            .await
+        {
+            Ok(Some(grant)) => {
+                crate::levels::handler::announce_level_up(
+                    ctx,
+                    data,
+                    None,
+                    UserId::new(inviter_id),
+                    &grant,
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!("招待XPの付与に失敗: {e}"),
+        }
+    }
+
     if let Some(channel_id) = settings.join_log_channel_id {
         let counts = match inviter_id {
             Some(id) => db::invite_counts(&data.db, guild_id.get() as i64, id as i64)
