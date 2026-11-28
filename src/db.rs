@@ -274,6 +274,214 @@ pub async fn insert_setting_if_absent(
     Ok(result.rows_affected() > 0)
 }
 
+/// モデレーションケース（処分1件分）。
+#[derive(Debug, Clone)]
+pub struct ModCase {
+    pub id: i64,
+    pub guild_id: i64,
+    pub user_id: i64,
+    pub moderator_id: i64,
+    pub action: String,
+    pub reason: Option<String>,
+    pub points: i64,
+    pub active: bool,
+    pub created_at: i64,
+}
+
+fn mod_case_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ModCase, Error> {
+    Ok(ModCase {
+        id: row.try_get("id")?,
+        guild_id: row.try_get("guild_id")?,
+        user_id: row.try_get("user_id")?,
+        moderator_id: row.try_get("moderator_id")?,
+        action: row.try_get("action")?,
+        reason: row.try_get("reason")?,
+        points: row.try_get("points")?,
+        active: row.try_get::<i64, _>("active")? != 0,
+        created_at: row.try_get("created_at")?,
+    })
+}
+
+/// ケースを記録し、発行されたケース番号を返す。
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_mod_case(
+    pool: &SqlitePool,
+    guild_id: i64,
+    user_id: i64,
+    moderator_id: i64,
+    action: &str,
+    reason: Option<&str>,
+    points: i64,
+    created_at: i64,
+) -> Result<i64, Error> {
+    let result = sqlx::query(
+        "INSERT INTO mod_cases (guild_id, user_id, moderator_id, action, reason, points, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )
+    .bind(guild_id)
+    .bind(user_id)
+    .bind(moderator_id)
+    .bind(action)
+    .bind(reason)
+    .bind(points)
+    .bind(created_at)
+    .execute(pool)
+    .await?;
+    Ok(result.last_insert_rowid())
+}
+
+/// ケースを1件取得する。
+pub async fn get_mod_case(pool: &SqlitePool, id: i64) -> Result<Option<ModCase>, Error> {
+    let row = sqlx::query(
+        "SELECT id, guild_id, user_id, moderator_id, action, reason, points, active, created_at \
+         FROM mod_cases WHERE id = ?1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    row.as_ref().map(mod_case_from_row).transpose()
+}
+
+/// ケースを新しい順に取得する。user_id / action を指定すると絞り込む。
+pub async fn list_mod_cases(
+    pool: &SqlitePool,
+    guild_id: i64,
+    user_id: Option<i64>,
+    action: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<ModCase>, Error> {
+    let rows = sqlx::query(
+        "SELECT id, guild_id, user_id, moderator_id, action, reason, points, active, created_at \
+         FROM mod_cases \
+         WHERE guild_id = ?1 AND (?2 IS NULL OR user_id = ?2) AND (?3 IS NULL OR action = ?3) \
+         ORDER BY id DESC LIMIT ?4 OFFSET ?5",
+    )
+    .bind(guild_id)
+    .bind(user_id)
+    .bind(action)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await?;
+    rows.iter().map(mod_case_from_row).collect()
+}
+
+/// ケースの理由を書き換える。
+pub async fn update_mod_case_reason(
+    pool: &SqlitePool,
+    id: i64,
+    reason: Option<&str>,
+) -> Result<bool, Error> {
+    let result = sqlx::query("UPDATE mod_cases SET reason = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(reason)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// ケースの有効/無効を切り替える。無効なケースは警告ポイントに数えない。
+pub async fn set_mod_case_active(
+    pool: &SqlitePool,
+    id: i64,
+    active: bool,
+) -> Result<bool, Error> {
+    let result = sqlx::query("UPDATE mod_cases SET active = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(active as i64)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// 有効な警告ケースのポイント合計。
+pub async fn sum_warn_points(
+    pool: &SqlitePool,
+    guild_id: i64,
+    user_id: i64,
+) -> Result<i64, Error> {
+    let row = sqlx::query(
+        "SELECT COALESCE(SUM(points), 0) AS total FROM mod_cases \
+         WHERE guild_id = ?1 AND user_id = ?2 AND action = 'warn' AND active = 1",
+    )
+    .bind(guild_id)
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(row.try_get("total")?)
+}
+
+/// スタッフ用メモ。
+#[derive(Debug, Clone)]
+pub struct ModNote {
+    pub id: i64,
+    pub guild_id: i64,
+    pub user_id: i64,
+    pub author_id: i64,
+    pub body: String,
+    pub created_at: i64,
+}
+
+/// メモを追加し、発行されたメモIDを返す。
+pub async fn insert_mod_note(
+    pool: &SqlitePool,
+    guild_id: i64,
+    user_id: i64,
+    author_id: i64,
+    body: &str,
+    created_at: i64,
+) -> Result<i64, Error> {
+    let result = sqlx::query(
+        "INSERT INTO mod_notes (guild_id, user_id, author_id, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(guild_id)
+    .bind(user_id)
+    .bind(author_id)
+    .bind(body)
+    .bind(created_at)
+    .execute(pool)
+    .await?;
+    Ok(result.last_insert_rowid())
+}
+
+/// メンバーのメモを新しい順に返す。
+pub async fn list_mod_notes(
+    pool: &SqlitePool,
+    guild_id: i64,
+    user_id: i64,
+) -> Result<Vec<ModNote>, Error> {
+    let rows = sqlx::query(
+        "SELECT id, guild_id, user_id, author_id, body, created_at FROM mod_notes \
+         WHERE guild_id = ?1 AND user_id = ?2 ORDER BY id DESC",
+    )
+    .bind(guild_id)
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ModNote {
+                id: row.try_get("id")?,
+                guild_id: row.try_get("guild_id")?,
+                user_id: row.try_get("user_id")?,
+                author_id: row.try_get("author_id")?,
+                body: row.try_get("body")?,
+                created_at: row.try_get("created_at")?,
+            })
+        })
+        .collect()
+}
+
+/// メモを削除する。削除できたら true。
+pub async fn delete_mod_note(pool: &SqlitePool, id: i64) -> Result<bool, Error> {
+    let result = sqlx::query("DELETE FROM mod_notes WHERE id = ?1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,5 +709,88 @@ mod tests {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{path_str}{suffix}"));
         }
+    }
+
+    #[tokio::test]
+    async fn mod_case_roundtrip_and_filters() {
+        let pool = test_pool().await;
+        let id1 = insert_mod_case(&pool, 1, 10, 99, "warn", Some("spam"), 2, 100)
+            .await
+            .unwrap();
+        let id2 = insert_mod_case(&pool, 1, 10, 99, "timeout", None, 0, 200)
+            .await
+            .unwrap();
+        insert_mod_case(&pool, 1, 20, 99, "warn", None, 1, 300)
+            .await
+            .unwrap();
+
+        let case = get_mod_case(&pool, id1).await.unwrap().unwrap();
+        assert_eq!(case.action, "warn");
+        assert_eq!(case.reason.as_deref(), Some("spam"));
+        assert_eq!(case.points, 2);
+        assert!(case.active);
+
+        // 新しい順・ユーザー絞り込み
+        let cases = list_mod_cases(&pool, 1, Some(10), None, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0].id, id2);
+
+        // アクション絞り込み
+        let warns = list_mod_cases(&pool, 1, None, Some("warn"), 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(warns.len(), 2);
+
+        // 理由の書き換えと有効/無効
+        assert!(update_mod_case_reason(&pool, id1, Some("edited"))
+            .await
+            .unwrap());
+        assert_eq!(
+            get_mod_case(&pool, id1).await.unwrap().unwrap().reason.as_deref(),
+            Some("edited")
+        );
+        assert!(set_mod_case_active(&pool, id1, false).await.unwrap());
+        assert!(!get_mod_case(&pool, id1).await.unwrap().unwrap().active);
+    }
+
+    #[tokio::test]
+    async fn warn_points_sum_ignores_inactive_and_other_actions() {
+        let pool = test_pool().await;
+        insert_mod_case(&pool, 1, 10, 99, "warn", None, 2, 100)
+            .await
+            .unwrap();
+        let second = insert_mod_case(&pool, 1, 10, 99, "warn", None, 3, 200)
+            .await
+            .unwrap();
+        insert_mod_case(&pool, 1, 10, 99, "timeout", None, 50, 300)
+            .await
+            .unwrap();
+        insert_mod_case(&pool, 2, 10, 99, "warn", None, 7, 400)
+            .await
+            .unwrap();
+
+        assert_eq!(sum_warn_points(&pool, 1, 10).await.unwrap(), 5);
+        set_mod_case_active(&pool, second, false).await.unwrap();
+        assert_eq!(sum_warn_points(&pool, 1, 10).await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn mod_notes_crud() {
+        let pool = test_pool().await;
+        let id = insert_mod_note(&pool, 1, 10, 99, "様子見", 100)
+            .await
+            .unwrap();
+        insert_mod_note(&pool, 1, 10, 98, "二件目", 200).await.unwrap();
+        insert_mod_note(&pool, 1, 20, 99, "別人", 300).await.unwrap();
+
+        let notes = list_mod_notes(&pool, 1, 10).await.unwrap();
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].body, "二件目");
+
+        assert!(delete_mod_note(&pool, id).await.unwrap());
+        assert!(!delete_mod_note(&pool, id).await.unwrap());
+        assert_eq!(list_mod_notes(&pool, 1, 10).await.unwrap().len(), 1);
     }
 }

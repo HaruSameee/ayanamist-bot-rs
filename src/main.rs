@@ -6,6 +6,7 @@ mod http;
 mod image;
 mod logger;
 mod madomagi;
+mod moderation;
 mod pokemon;
 mod proxy;
 mod settings;
@@ -73,6 +74,32 @@ async fn main() -> Result<(), Error> {
         captcha_command.default_member_permissions = captcha_perm;
 
         commands.push(captcha_command);
+
+        let moderate = serenity::Permissions::MODERATE_MEMBERS;
+        let kick_perm = serenity::Permissions::KICK_MEMBERS;
+        let ban_perm = serenity::Permissions::BAN_MEMBERS;
+        let mut add_mod = |mut cmd: poise::Command<Data, Error>,
+                           perm: serenity::Permissions| {
+            cmd.default_member_permissions = perm;
+            commands.push(cmd);
+        };
+        add_mod(moderation::command::warn(), moderate);
+        add_mod(moderation::command::timeout(), moderate);
+        add_mod(moderation::command::untimeout(), moderate);
+        add_mod(moderation::command::purge(), moderate);
+        add_mod(moderation::command::slowmode(), moderate);
+        add_mod(moderation::command::cases(), moderate);
+        add_mod(moderation::command::caseinfo(), moderate);
+        add_mod(moderation::command::caseedit(), moderate);
+        add_mod(moderation::command::casetoggle(), moderate);
+        add_mod(moderation::command::noteadd(), moderate);
+        add_mod(moderation::command::notes(), moderate);
+        add_mod(moderation::command::notedel(), moderate);
+        add_mod(moderation::command::kick(), kick_perm);
+        add_mod(moderation::command::ban(), ban_perm);
+        add_mod(moderation::command::softban(), ban_perm);
+        add_mod(moderation::command::hackban(), ban_perm);
+        add_mod(moderation::command::unban(), ban_perm);
 
         commands
     };
