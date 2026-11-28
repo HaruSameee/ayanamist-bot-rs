@@ -1,0 +1,300 @@
+use crate::db;
+use crate::invites::{self, CachedInvite, InviteSettings, MODULE};
+use crate::{Data, Error};
+use poise::serenity_prelude as serenity;
+use serenity::{ChannelId, GuildId, Member, RoleId, User, UserId};
+
+fn settings(data: &Data) -> InviteSettings {
+    data.settings
+        .get_or_default(data.config.guild.guild_id.get(), MODULE)
+}
+
+/// API から最新の招待一覧を取得する（キャッシュは更新しない）。
+async fn fetch_invites(
+    ctx: &serenity::Context,
+    guild_id: GuildId,
+) -> Result<Vec<(String, CachedInvite)>, Error> {
+    let rich = guild_id.invites(ctx).await?;
+    Ok(rich
+        .iter()
+        .map(|inv| {
+            (
+                inv.code.clone(),
+                CachedInvite {
+                    inviter_id: inv.inviter.as_ref().map(|u| u.id.get()),
+                    uses: inv.uses as i64,
+                },
+            )
+        })
+        .collect())
+}
+
+/// 招待一覧をキャッシュ（メモリ＋DB）へ反映する。
+async fn sync_cache(data: &Data, fresh: &[(String, CachedInvite)]) -> Result<(), Error> {
+    let guild_id = data.config.guild.guild_id;
+    for (code, invite) in fresh {
+        data.invite_cache.insert(code.clone(), *invite);
+        db::upsert_invite_cache(
+            &data.db,
+            guild_id.get() as i64,
+            code,
+            invite.inviter_id.map(|id| id as i64),
+            invite.uses,
+            db::now_unix(),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// 起動時: DB のキャッシュをメモリへ読み、その後 API と同期する（失敗しても続行する）。
+pub async fn init_cache(ctx: &serenity::Context, data: &Data) {
+    let guild_id = data.config.guild.guild_id;
+    match db::load_invite_cache(&data.db, guild_id.get() as i64).await {
+        Ok(rows) => {
+            data.invite_cache.replace_all(rows.into_iter().map(|row| {
+                (
+                    row.code,
+                    CachedInvite {
+                        inviter_id: row.inviter_id.map(|id| id as u64),
+                        uses: row.uses,
+                    },
+                )
+            }));
+        }
+        Err(e) => tracing::warn!("招待キャッシュの読み込みに失敗: {e}"),
+    }
+    match fetch_invites(ctx, guild_id).await {
+        Ok(fresh) => {
+            if let Err(e) = sync_cache(data, &fresh).await {
+                tracing::warn!("招待キャッシュの同期に失敗: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("招待一覧の取得に失敗（Manage Guild 権限が必要）: {e}"),
+    }
+}
+
+/// 招待数に応じてランクロールを付与する。失敗しても呼び出し元は続行する。
+pub async fn apply_ranks(
+    ctx: &serenity::Context,
+    data: &Data,
+    guild_id: GuildId,
+    user_id: u64,
+) -> Result<(), Error> {
+    let counts = db::invite_counts(&data.db, guild_id.get() as i64, user_id as i64).await?;
+    let ranks = db::list_invite_ranks(&data.db, guild_id.get() as i64).await?;
+    if ranks.is_empty() {
+        return Ok(());
+    }
+    let member = guild_id.member(ctx, UserId::new(user_id)).await?;
+    for (role_id, threshold) in ranks {
+        let role_id = RoleId::new(role_id as u64);
+        if counts.valid >= threshold && !member.roles.contains(&role_id) {
+            member.add_role(ctx, role_id).await?;
+            tracing::info!("招待ランク: user {user_id} にロール {role_id} を付与（valid {}）", counts.valid);
+        }
+    }
+    Ok(())
+}
+
+/// メンバー参加時: 招待者を推定して記録し、参加ログとランク付与を行う。
+pub async fn handle_member_add(
+    ctx: &serenity::Context,
+    data: &Data,
+    member: &Member,
+) -> Result<(), Error> {
+    if member.guild_id != data.config.guild.guild_id {
+        return Ok(());
+    }
+    let settings = settings(data);
+    if !settings.enabled {
+        return Ok(());
+    }
+    let guild_id = member.guild_id;
+    let joined_at = member
+        .joined_at
+        .map_or_else(db::now_unix, |t| t.timestamp());
+
+    // 使われた招待の推定（取得に失敗したら「不明」として続行）
+    let mut used: Option<(String, CachedInvite)> = None;
+    match fetch_invites(ctx, guild_id).await {
+        Ok(fresh) => {
+            used = data.invite_cache.detect_used(&fresh);
+            if let Err(e) = sync_cache(data, &fresh).await {
+                tracing::warn!("招待キャッシュの同期に失敗: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("参加時の招待一覧取得に失敗: {e}"),
+    }
+    let (code, inviter_id) = match &used {
+        Some((code, invite)) => (Some(code.clone()), invite.inviter_id),
+        None => (None, None),
+    };
+
+    let created_at = member.user.created_at().timestamp();
+    let fake = invites::is_fake(
+        &settings,
+        created_at,
+        joined_at,
+        member.user.avatar.is_some(),
+        inviter_id,
+        member.user.id.get(),
+    );
+
+    db::record_member_invite(
+        &data.db,
+        guild_id.get() as i64,
+        member.user.id.get() as i64,
+        inviter_id.map(|id| id as i64),
+        code.as_deref(),
+        fake,
+        joined_at,
+    )
+    .await?;
+
+    if let Some(inviter_id) = inviter_id
+        && settings.ranks_enabled
+        && !fake
+        && let Err(e) = apply_ranks(ctx, data, guild_id, inviter_id).await
+    {
+        tracing::warn!("招待ランクの付与に失敗: {e}");
+    }
+
+    if let Some(channel_id) = settings.join_log_channel_id {
+        let counts = match inviter_id {
+            Some(id) => db::invite_counts(&data.db, guild_id.get() as i64, id as i64)
+                .await
+                .unwrap_or_default(),
+            None => Default::default(),
+        };
+        let inviter_name = match inviter_id {
+            Some(id) => UserId::new(id)
+                .to_user(ctx)
+                .await
+                .ok()
+                .map(|user| user.name),
+            None => None,
+        };
+        let member_count = ctx
+            .cache
+            .guild(guild_id)
+            .map(|guild| guild.member_count)
+            .unwrap_or(0);
+        let vars = invites::log_vars(
+            &member.user.name,
+            member.user.id.get(),
+            inviter_name.as_deref(),
+            inviter_id,
+            code.as_deref(),
+            &counts,
+            member_count,
+            created_at,
+        );
+        let text = invites::render_template(&settings.join_message, &vars);
+        ChannelId::new(channel_id)
+            .say(ctx, text)
+            .await
+            .map_err(|e| tracing::warn!("参加ログの投稿に失敗: {e}"))
+            .ok();
+    }
+    Ok(())
+}
+
+/// メンバー退出時: 帰属に退出を記録し、退出ログを投稿する。
+pub async fn handle_member_remove(
+    ctx: &serenity::Context,
+    data: &Data,
+    guild_id: GuildId,
+    user: &User,
+) -> Result<(), Error> {
+    if guild_id != data.config.guild.guild_id {
+        return Ok(());
+    }
+    let settings = settings(data);
+    if !settings.enabled {
+        return Ok(());
+    }
+    let left = db::mark_member_left(&data.db, user.id.get() as i64, db::now_unix()).await?;
+
+    if let Some(channel_id) = settings.leave_log_channel_id {
+        let (inviter_id, code, _fake) = left.unwrap_or((None, None, false));
+        let inviter_id = inviter_id.map(|id| id as u64);
+        let counts = match inviter_id {
+            Some(id) => db::invite_counts(&data.db, guild_id.get() as i64, id as i64)
+                .await
+                .unwrap_or_default(),
+            None => Default::default(),
+        };
+        let inviter_name = match inviter_id {
+            Some(id) => UserId::new(id)
+                .to_user(ctx)
+                .await
+                .ok()
+                .map(|user| user.name),
+            None => None,
+        };
+        let member_count = ctx
+            .cache
+            .guild(guild_id)
+            .map(|guild| guild.member_count)
+            .unwrap_or(0);
+        let vars = invites::log_vars(
+            &user.name,
+            user.id.get(),
+            inviter_name.as_deref(),
+            inviter_id,
+            code.as_deref(),
+            &counts,
+            member_count,
+            user.created_at().timestamp(),
+        );
+        let text = invites::render_template(&settings.leave_message, &vars);
+        ChannelId::new(channel_id)
+            .say(ctx, text)
+            .await
+            .map_err(|e| tracing::warn!("退出ログの投稿に失敗: {e}"))
+            .ok();
+    }
+    Ok(())
+}
+
+/// 招待が作成されたらキャッシュへ足す。
+pub async fn handle_invite_create(
+    data: &Data,
+    guild_id: Option<GuildId>,
+    code: &str,
+    inviter_id: Option<u64>,
+    uses: i64,
+) -> Result<(), Error> {
+    if guild_id != Some(data.config.guild.guild_id) {
+        return Ok(());
+    }
+    data.invite_cache.insert(
+        code.to_string(),
+        CachedInvite { inviter_id, uses },
+    );
+    db::upsert_invite_cache(
+        &data.db,
+        data.config.guild.guild_id.get() as i64,
+        code,
+        inviter_id.map(|id| id as i64),
+        uses,
+        db::now_unix(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// 招待が削除されたらキャッシュから消す。
+pub async fn handle_invite_delete(
+    data: &Data,
+    guild_id: Option<GuildId>,
+    code: &str,
+) -> Result<(), Error> {
+    if guild_id != Some(data.config.guild.guild_id) {
+        return Ok(());
+    }
+    data.invite_cache.remove(code);
+    db::delete_invite_cache(&data.db, code).await?;
+    Ok(())
+}

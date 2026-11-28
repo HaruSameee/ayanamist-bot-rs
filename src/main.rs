@@ -4,6 +4,7 @@ mod db;
 mod greeter;
 mod http;
 mod image;
+mod invites;
 mod logger;
 mod madomagi;
 mod moderation;
@@ -25,6 +26,7 @@ struct Data {
     pokemon_api: pokemon::api::PokemonApi,
     db: sqlx::SqlitePool,
     settings: settings::Settings,
+    invite_cache: invites::InviteCache,
 }
 
 #[tokio::main]
@@ -49,7 +51,8 @@ async fn main() -> Result<(), Error> {
 
     let intents = serenity::GatewayIntents::non_privileged()
         | serenity::GatewayIntents::MESSAGE_CONTENT
-        | serenity::GatewayIntents::GUILD_MEMBERS;
+        | serenity::GatewayIntents::GUILD_MEMBERS
+        | serenity::GatewayIntents::GUILD_INVITES;
 
     let commands = {
         let mut commands = vec![
@@ -59,6 +62,10 @@ async fn main() -> Result<(), Error> {
             pokemon::command::dareda(),
             madomagi::command::dj(),
             madomagi::command::sayakais(),
+            invites::command::invites(),
+            invites::command::leaderboard(),
+            invites::command::info(),
+            invites::command::ranks(),
         ];
 
         let captcha_perm = serenity::Permissions::from_name(
@@ -95,6 +102,12 @@ async fn main() -> Result<(), Error> {
         add_mod(moderation::command::noteadd(), moderate);
         add_mod(moderation::command::notes(), moderate);
         add_mod(moderation::command::notedel(), moderate);
+        add_mod(invites::command::addinvites(), moderate);
+        add_mod(invites::command::removeinvites(), moderate);
+        add_mod(invites::command::resetinvites(), moderate);
+        add_mod(invites::command::rankadd(), moderate);
+        add_mod(invites::command::rankremove(), moderate);
+        add_mod(invites::command::rankrefresh(), moderate);
         add_mod(moderation::command::kick(), kick_perm);
         add_mod(moderation::command::ban(), ban_perm);
         add_mod(moderation::command::softban(), ban_perm);
@@ -116,6 +129,33 @@ async fn main() -> Result<(), Error> {
             Box::pin(async move {
                 if let serenity::FullEvent::GuildMemberAddition { new_member } = event {
                     greeter::handler::handle_member_add(ctx, data, new_member).await?;
+                    invites::handler::handle_member_add(ctx, data, new_member).await?;
+                }
+
+                if let serenity::FullEvent::GuildMemberRemoval {
+                    guild_id,
+                    user,
+                    ..
+                } = event
+                {
+                    invites::handler::handle_member_remove(ctx, data, *guild_id, user)
+                        .await?;
+                }
+
+                if let serenity::FullEvent::InviteCreate { data: invite } = event {
+                    invites::handler::handle_invite_create(
+                        data,
+                        invite.guild_id,
+                        &invite.code,
+                        invite.inviter.as_ref().map(|u| u.id.get()),
+                        invite.uses as i64,
+                    )
+                    .await?;
+                }
+
+                if let serenity::FullEvent::InviteDelete { data: invite } = event {
+                    invites::handler::handle_invite_delete(data, invite.guild_id, &invite.code)
+                        .await?;
                 }
 
                 if let serenity::FullEvent::InteractionCreate { interaction } = event
@@ -178,14 +218,18 @@ async fn main() -> Result<(), Error> {
                 let settings = settings::Settings::load(pool.clone()).await?;
                 settings.seed_from_config(&config).await?;
 
-                tokio::spawn(verify::handler::cleanup_task());
-
-                Ok(Data {
+                let data = Data {
                     config,
                     pokemon_api: pokemon::api::PokemonApi::default(),
                     db: pool,
                     settings,
-                })
+                    invite_cache: invites::InviteCache::default(),
+                };
+                invites::handler::init_cache(ctx, &data).await;
+
+                tokio::spawn(verify::handler::cleanup_task());
+
+                Ok(data)
             })
         })
         .build();
