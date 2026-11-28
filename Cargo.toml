@@ -12,6 +12,7 @@ serenity = { version = "0.12", default-features = false, features = [
     "rustls_backend",
     "model",
     "collector",
+    "cache",
 ] }
 serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"
@@ -44,6 +45,8 @@ axum = "0.8"
 hmac = "0.12"
 sha2 = "0.10"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
+songbird = { version = "0.5", features = ["serenity", "builtin-queue"] }
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 wiremock = "0.6"
