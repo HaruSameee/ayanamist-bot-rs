@@ -8,6 +8,7 @@ mod logger;
 mod madomagi;
 mod pokemon;
 mod proxy;
+mod settings;
 mod verify;
 
 use config::Config;
@@ -22,6 +23,7 @@ struct Data {
     config: Config,
     pokemon_api: pokemon::api::PokemonApi,
     db: sqlx::SqlitePool,
+    settings: settings::Settings,
 }
 
 #[tokio::main]
@@ -146,12 +148,16 @@ async fn main() -> Result<(), Error> {
                 )
                 .await?;
 
+                let settings = settings::Settings::load(pool.clone()).await?;
+                settings.seed_from_config(&config).await?;
+
                 tokio::spawn(verify::handler::cleanup_task());
 
                 Ok(Data {
                     config,
                     pokemon_api: pokemon::api::PokemonApi::default(),
                     db: pool,
+                    settings,
                 })
             })
         })
