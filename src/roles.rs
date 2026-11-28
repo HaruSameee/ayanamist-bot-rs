@@ -140,6 +140,21 @@ pub async fn check_target_hierarchy(
     Ok(())
 }
 
+/// 対象がギルドメンバーである場合にだけ階層チェックを行う版。
+/// /ban や /hackban はサーバーを抜けた・未参加のユーザーも対象にできるため、
+/// メンバーでない相手は比較する役職がなく、そのまま通す。
+/// メンバーである相手（上位者を含む）には通常のチェックが効く。
+pub async fn check_target_hierarchy_if_member(
+    ctx: Context<'_>,
+    guild_id: GuildId,
+    target_id: UserId,
+) -> Result<(), String> {
+    if guild_id.member(ctx.http(), target_id).await.is_err() {
+        return Ok(());
+    }
+    check_target_hierarchy(ctx, guild_id, target_id).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
