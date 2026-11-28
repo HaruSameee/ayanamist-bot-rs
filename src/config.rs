@@ -12,6 +12,34 @@ pub struct Config {
     pub greeter: Greeter,
     #[serde(default)]
     pub database: Database,
+    #[serde(default)]
+    pub dashboard: Dashboard,
+}
+
+/// Dashboard（Web管理画面）の設定。OAuth の client_id / secret は環境変数で渡す。
+#[derive(Debug, Clone, Deserialize)]
+pub struct Dashboard {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_dashboard_bind")]
+    pub bind: String,
+    /// OAuth リダイレクト先の公開 URL（末尾スラッシュなし）。環境変数でも上書きできる。
+    #[serde(default)]
+    pub public_url: Option<String>,
+}
+
+impl Default for Dashboard {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: default_dashboard_bind(),
+            public_url: None,
+        }
+    }
+}
+
+fn default_dashboard_bind() -> String {
+    "127.0.0.1:8080".to_string()
 }
 
 #[derive(Debug, Clone, Deserialize)]

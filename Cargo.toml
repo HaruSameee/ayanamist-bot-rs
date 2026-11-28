@@ -40,7 +40,11 @@ sqlx = { version = "0.9", default-features = false, features = [
     "sqlite",
     "migrate",
 ] }
+axum = "0.8"
+hmac = "0.12"
+sha2 = "0.10"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
 wiremock = "0.6"
+tower = { version = "0.5", features = ["util"] }

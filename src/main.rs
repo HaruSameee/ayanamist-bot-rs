@@ -14,6 +14,7 @@ mod proxy;
 mod security;
 mod settings;
 mod verify;
+mod web;
 
 use config::Config;
 use poise::serenity_prelude as serenity;
@@ -45,6 +46,9 @@ async fn main() -> Result<(), Error> {
         .await
         .map_err(|e| format!("データベースの初期化に失敗: {e}"))?;
     let pool_for_setup = pool.clone();
+
+    let settings = settings::Settings::load(pool.clone()).await?;
+    let settings_for_setup = settings.clone();
 
     let token = env::var("DISCORD_BOT_TOKEN").map_err(
         |_| "環境変数 DISCORD_BOT_TOKEN が設定されていません。.env に記述するか環境変数を設定してください",
@@ -245,6 +249,7 @@ async fn main() -> Result<(), Error> {
         .setup(move |ctx, ready, framework| {
             let config = config_for_setup.clone();
             let pool = pool_for_setup.clone();
+            let settings = settings_for_setup.clone();
             Box::pin(async move {
                 tracing::info!("Logged in as {}", ready.user.name);
                 tracing::debug!(
@@ -263,7 +268,6 @@ async fn main() -> Result<(), Error> {
                 )
                 .await?;
 
-                let settings = settings::Settings::load(pool.clone()).await?;
                 settings.seed_from_config(&config).await?;
 
                 let data = Data {
@@ -282,6 +286,53 @@ async fn main() -> Result<(), Error> {
             })
         })
         .build();
+
+    // Dashboard（任意）: OAuth の環境変数が揃えば同じプロセスで Web 管理画面を起動する。
+    // bot 本体と DB・設定キャッシュを共有するので、設定変更は即時反映される。
+    {
+        let client_id = env::var("DISCORD_CLIENT_ID").ok();
+        let client_secret = env::var("DISCORD_CLIENT_SECRET").ok();
+        let public_url = env::var("DASHBOARD_PUBLIC_URL")
+            .ok()
+            .or_else(|| config.dashboard.public_url.clone());
+        let bind = env::var("DASHBOARD_BIND").unwrap_or_else(|_| config.dashboard.bind.clone());
+        if config.dashboard.enabled || client_id.is_some() {
+            match (client_id, client_secret, public_url) {
+                (Some(client_id), Some(client_secret), Some(public_url)) => {
+                    let session_secret = env::var("DASHBOARD_SESSION_SECRET")
+                        .map(String::into_bytes)
+                        .unwrap_or_else(|_| {
+                            use rand::RngCore;
+                            let mut buf = vec![0u8; 32];
+                            rand::thread_rng().fill_bytes(&mut buf);
+                            tracing::warn!(
+                                "DASHBOARD_SESSION_SECRET 未設定のため一時的な鍵を使います（再起動でログインセッションが切れます）"
+                            );
+                            buf
+                        });
+                    let state = web::WebState {
+                        config: config.clone(),
+                        db: pool.clone(),
+                        settings: settings.clone(),
+                        http: std::sync::Arc::new(serenity::Http::new(&token)),
+                        client_id,
+                        client_secret,
+                        public_url: public_url.trim_end_matches('/').to_string(),
+                        session_secret,
+                        started_at: db::now_unix(),
+                    };
+                    tokio::spawn(async move {
+                        if let Err(e) = web::serve(state, &bind).await {
+                            tracing::error!("Dashboard が停止しました: {e}");
+                        }
+                    });
+                }
+                _ => tracing::warn!(
+                    "Dashboard が有効ですが DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET / 公開URL が不足しています"
+                ),
+            }
+        }
+    }
 
     let mut client = serenity::Client::builder(token, intents)
         .framework(framework)

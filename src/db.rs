@@ -1118,6 +1118,24 @@ pub async fn list_quarantine(
         .collect()
 }
 
+/// モデレーションケースの総数（Dashboard の集計用）。
+pub async fn count_mod_cases(pool: &SqlitePool, guild_id: i64) -> Result<i64, Error> {
+    let row = sqlx::query("SELECT COUNT(*) AS total FROM mod_cases WHERE guild_id = ?1")
+        .bind(guild_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(row.try_get("total")?)
+}
+
+/// XPを持つユーザー数（Dashboard の集計用）。
+pub async fn count_xp_users(pool: &SqlitePool, guild_id: i64) -> Result<i64, Error> {
+    let row = sqlx::query("SELECT COUNT(*) AS total FROM user_xp WHERE guild_id = ?1")
+        .bind(guild_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(row.try_get("total")?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
