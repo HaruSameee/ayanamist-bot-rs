@@ -1,0 +1,344 @@
+use crate::db;
+use crate::moderation::{self, ModerationSettings};
+use crate::security::{self, ModAction, MODULE};
+use crate::{Context, Error};
+use poise::serenity_prelude as serenity;
+use serenity::{
+    ChannelType, EditChannel, GuildChannel, PermissionOverwrite, PermissionOverwriteType,
+    Permissions, RoleId,
+};
+
+fn moderation_settings(ctx: Context<'_>) -> ModerationSettings {
+    ctx.data()
+        .settings
+        .get_or_default(ctx.data().config.guild.guild_id.get(), moderation::MODULE)
+}
+
+/// メンバーを隔離する（ロールを保存して隔離ロールだけに付け替える）
+#[poise::command(slash_command, guild_only)]
+pub async fn quarantine(
+    ctx: Context<'_>,
+    #[description = "対象メンバー"] user: serenity::Member,
+    #[description = "理由"] reason: Option<String>,
+) -> Result<(), Error> {
+    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let data = ctx.data();
+    let reason_ref = reason.as_deref().unwrap_or("手動隔離");
+    security::quarantine::quarantine_member(
+        ctx.serenity_context(),
+        data,
+        guild_id,
+        &user,
+        ctx.author().id.get(),
+        reason_ref,
+    )
+    .await?;
+    let case = moderation::action::record_case(
+        data,
+        guild_id,
+        user.user.id,
+        ctx.author().id.get(),
+        "quarantine",
+        Some(reason_ref),
+        0,
+    )
+    .await?;
+    moderation::action::post_case_log(
+        &ctx.serenity_context().http,
+        &moderation_settings(ctx),
+        &case,
+    )
+    .await;
+    ctx.say(format!("<@{}> を隔離しました（ケース #{}）", user.user.id.get(), case.id))
+        .await?;
+    Ok(())
+}
+
+/// 隔離を解除してロールを復元する
+#[poise::command(slash_command, guild_only)]
+pub async fn unquarantine(
+    ctx: Context<'_>,
+    #[description = "対象メンバー"] user: serenity::Member,
+) -> Result<(), Error> {
+    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let data = ctx.data();
+    if !security::quarantine::release_member(ctx.serenity_context(), data, guild_id, user.user.id)
+        .await?
+    {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("そのメンバーは隔離されていません。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    }
+    let case = moderation::action::record_case(
+        data,
+        guild_id,
+        user.user.id,
+        ctx.author().id.get(),
+        "unquarantine",
+        None,
+        0,
+    )
+    .await?;
+    moderation::action::post_case_log(
+        &ctx.serenity_context().http,
+        &moderation_settings(ctx),
+        &case,
+    )
+    .await;
+    ctx.say(format!("<@{}> の隔離を解除しました（ケース #{}）", user.user.id.get(), case.id))
+        .await?;
+    Ok(())
+}
+
+/// 隔離中メンバーの一覧を表示する
+#[poise::command(slash_command, guild_only)]
+pub async fn quarantined(ctx: Context<'_>) -> Result<(), Error> {
+    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let rows = db::list_quarantine(&ctx.data().db, guild_id.get() as i64).await?;
+    if rows.is_empty() {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("隔離中のメンバーはいません。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    }
+    let body = rows
+        .iter()
+        .map(|(user_id, reason, author_id, created_at)| {
+            format!(
+                "<@{user_id}> — {}（実行者 <@{author_id}>、<t:{created_at}:R>）",
+                reason.as_deref().unwrap_or("理由なし")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let embed = serenity::CreateEmbed::new()
+        .title("隔離中メンバー")
+        .description(body);
+    ctx.send(poise::CreateReply::default().embed(embed)).await?;
+    Ok(())
+}
+
+/// ユーザーの現在のヒートを表示する
+#[poise::command(slash_command, guild_only)]
+pub async fn heat(
+    ctx: Context<'_>,
+    #[description = "対象ユーザー（省略時は自分）"] user: Option<serenity::User>,
+) -> Result<(), Error> {
+    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let target = user.as_ref().unwrap_or_else(|| ctx.author());
+    let settings = security::settings(ctx.data());
+    let state = ctx
+        .data()
+        .security_state
+        .heat
+        .get(&(guild_id.get(), target.id.get()));
+    let (heat, strikes) = state
+        .map(|entry| (entry.heat, entry.strikes))
+        .unwrap_or((0.0, 0));
+    ctx.send(
+        poise::CreateReply::default()
+            .content(format!(
+                "<@{}> のヒート: {:.0} / {:.0}（ストライク {}）",
+                target.id.get(),
+                heat,
+                settings.heat.timeout_threshold,
+                strikes
+            ))
+            .ephemeral(true),
+    )
+    .await?;
+    Ok(())
+}
+
+/// チャンネルのロック状態を切り替える。
+async fn set_lock(
+    ctx: Context<'_>,
+    channel: &GuildChannel,
+    locked: bool,
+) -> Result<(), Error> {
+    let everyone = RoleId::new(channel.guild_id.get());
+    let mut overwrites = channel.permission_overwrites.clone();
+    let mut found = false;
+    for overwrite in &mut overwrites {
+        if overwrite.kind == PermissionOverwriteType::Role(everyone) {
+            found = true;
+            if locked {
+                overwrite.deny |= Permissions::SEND_MESSAGES;
+                overwrite.allow &= !Permissions::SEND_MESSAGES;
+            } else {
+                overwrite.deny &= !Permissions::SEND_MESSAGES;
+            }
+        }
+    }
+    if locked && !found {
+        overwrites.push(PermissionOverwrite {
+            allow: Permissions::empty(),
+            deny: Permissions::SEND_MESSAGES,
+            kind: PermissionOverwriteType::Role(everyone),
+        });
+    }
+    overwrites.retain(|overwrite| {
+        !(overwrite.kind == PermissionOverwriteType::Role(everyone)
+            && overwrite.allow.is_empty()
+            && overwrite.deny.is_empty())
+    });
+    let mut channel = channel.clone();
+    channel
+        .edit(ctx.serenity_context(), EditChannel::new().permissions(overwrites))
+        .await?;
+    Ok(())
+}
+
+/// チャンネルをロックダウンする（@everyone の発言を禁止）
+#[poise::command(slash_command, guild_only)]
+pub async fn lockdown(
+    ctx: Context<'_>,
+    #[description = "対象チャンネル（省略時は現在のチャンネル）"] channel: Option<GuildChannel>,
+) -> Result<(), Error> {
+    let target = match channel {
+        Some(channel) => channel,
+        None => ctx
+            .guild()
+            .ok_or("ギルド内でのみ使えます")?
+            .channels
+            .get(&ctx.channel_id())
+            .cloned()
+            .ok_or("チャンネルが見つかりません")?,
+    };
+    set_lock(ctx, &target, true).await?;
+    ctx.say(format!("🔒 <#{}> をロックダウンしました", target.id.get()))
+        .await?;
+    Ok(())
+}
+
+/// チャンネルのロックダウンを解除する
+#[poise::command(slash_command, guild_only)]
+pub async fn unlock(
+    ctx: Context<'_>,
+    #[description = "対象チャンネル（省略時は現在のチャンネル）"] channel: Option<GuildChannel>,
+) -> Result<(), Error> {
+    let target = match channel {
+        Some(channel) => channel,
+        None => ctx
+            .guild()
+            .ok_or("ギルド内でのみ使えます")?
+            .channels
+            .get(&ctx.channel_id())
+            .cloned()
+            .ok_or("チャンネルが見つかりません")?,
+    };
+    set_lock(ctx, &target, false).await?;
+    ctx.say(format!("🔓 <#{}> のロックダウンを解除しました", target.id.get()))
+        .await?;
+    Ok(())
+}
+
+/// 全テキストチャンネルをロックダウンする
+#[poise::command(slash_command, guild_only)]
+pub async fn lockdownall(ctx: Context<'_>) -> Result<(), Error> {
+    let guild = ctx.guild().ok_or("ギルド内でのみ使えます")?.clone();
+    let mut count = 0;
+    for channel in guild.channels.values() {
+        if matches!(channel.kind, ChannelType::Text | ChannelType::News)
+            && set_lock(ctx, channel, true).await.is_ok()
+        {
+            count += 1;
+        }
+    }
+    ctx.say(format!("🔒 {count} 件のチャンネルをロックダウンしました"))
+        .await?;
+    Ok(())
+}
+
+/// 全テキストチャンネルのロックダウンを解除する
+#[poise::command(slash_command, guild_only)]
+pub async fn unlockall(ctx: Context<'_>) -> Result<(), Error> {
+    let guild = ctx.guild().ok_or("ギルド内でのみ使えます")?.clone();
+    let mut count = 0;
+    for channel in guild.channels.values() {
+        if matches!(channel.kind, ChannelType::Text | ChannelType::News)
+            && set_lock(ctx, channel, false).await.is_ok()
+        {
+            count += 1;
+        }
+    }
+    ctx.say(format!("🔓 {count} 件のチャンネルのロックダウンを解除しました"))
+        .await?;
+    Ok(())
+}
+
+/// 参加ロックダウンのモードを設定する（off/timeout/kick/ban/quarantine）
+#[poise::command(slash_command, guild_only)]
+pub async fn lockdownjoin(
+    ctx: Context<'_>,
+    #[description = "モード: off / timeout / kick / ban / quarantine"] mode: String,
+) -> Result<(), Error> {
+    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let Some(action) = ModAction::parse(&mode) else {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("モードは off / timeout / kick / ban / quarantine のいずれかです。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    };
+    let data = ctx.data();
+    let mut settings = security::settings(data);
+    settings.join_lockdown = action;
+    data.settings
+        .set(guild_id.get(), MODULE, &settings)
+        .await?;
+    ctx.say(format!("参加ロックダウンを「{}」に設定しました", action.label()))
+        .await?;
+    Ok(())
+}
+
+/// レイドモードの状態を表示する
+#[poise::command(slash_command, guild_only)]
+pub async fn raidstatus(ctx: Context<'_>) -> Result<(), Error> {
+    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let data = ctx.data();
+    let settings = security::settings(data);
+    let now = db::now_unix();
+    let raid_until = data
+        .security_state
+        .raid_until
+        .get(&guild_id.get())
+        .map(|until| *until);
+    let recent = data
+        .security_state
+        .joins
+        .get(&guild_id.get())
+        .map(|joins| {
+            joins
+                .iter()
+                .filter(|t| **t > now - settings.join_raid.window_secs)
+                .count()
+        })
+        .unwrap_or(0);
+    let status = match raid_until {
+        Some(until) if until > now => format!("レイドモード中（<t:{until}:R> まで）"),
+        _ => "通常".to_string(),
+    };
+    ctx.send(
+        poise::CreateReply::default()
+            .content(format!(
+                "状態: {status}\n直近 {} 分の参加: {} 件（しきい値 {} 件で発動、処分: {}）",
+                settings.join_raid.window_secs / 60,
+                recent,
+                settings.join_raid.join_threshold,
+                settings.join_raid.action.label()
+            ))
+            .ephemeral(true),
+    )
+    .await?;
+    Ok(())
+}

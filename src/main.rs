@@ -11,6 +11,7 @@ mod madomagi;
 mod moderation;
 mod pokemon;
 mod proxy;
+mod security;
 mod settings;
 mod verify;
 
@@ -28,6 +29,7 @@ struct Data {
     db: sqlx::SqlitePool,
     settings: settings::Settings,
     invite_cache: invites::InviteCache,
+    security_state: security::SecurityState,
 }
 
 #[tokio::main]
@@ -53,7 +55,8 @@ async fn main() -> Result<(), Error> {
     let intents = serenity::GatewayIntents::non_privileged()
         | serenity::GatewayIntents::MESSAGE_CONTENT
         | serenity::GatewayIntents::GUILD_MEMBERS
-        | serenity::GatewayIntents::GUILD_INVITES;
+        | serenity::GatewayIntents::GUILD_INVITES
+        | serenity::GatewayIntents::GUILD_MODERATION;
 
     let commands = {
         let mut commands = vec![
@@ -89,6 +92,7 @@ async fn main() -> Result<(), Error> {
         let moderate = serenity::Permissions::MODERATE_MEMBERS;
         let kick_perm = serenity::Permissions::KICK_MEMBERS;
         let ban_perm = serenity::Permissions::BAN_MEMBERS;
+        let channels_perm = serenity::Permissions::MANAGE_CHANNELS;
         let mut add_mod = |mut cmd: poise::Command<Data, Error>,
                            perm: serenity::Permissions| {
             cmd.default_member_permissions = perm;
@@ -106,6 +110,16 @@ async fn main() -> Result<(), Error> {
         add_mod(moderation::command::noteadd(), moderate);
         add_mod(moderation::command::notes(), moderate);
         add_mod(moderation::command::notedel(), moderate);
+        add_mod(security::command::quarantine(), moderate);
+        add_mod(security::command::unquarantine(), moderate);
+        add_mod(security::command::quarantined(), moderate);
+        add_mod(security::command::heat(), moderate);
+        add_mod(security::command::raidstatus(), moderate);
+        add_mod(security::command::lockdown(), channels_perm);
+        add_mod(security::command::unlock(), channels_perm);
+        add_mod(security::command::lockdownall(), channels_perm);
+        add_mod(security::command::unlockall(), channels_perm);
+        add_mod(security::command::lockdownjoin(), channels_perm);
         add_mod(levels::command::addxp(), moderate);
         add_mod(levels::command::setxp(), moderate);
         add_mod(levels::command::levelroleadd(), moderate);
@@ -138,11 +152,32 @@ async fn main() -> Result<(), Error> {
             Box::pin(async move {
                 if let serenity::FullEvent::Message { new_message } = event {
                     levels::handler::handle_message(ctx, data, new_message).await?;
+                    security::heat::handle_message(ctx, data, new_message).await?;
                 }
 
                 if let serenity::FullEvent::GuildMemberAddition { new_member } = event {
                     greeter::handler::handle_member_add(ctx, data, new_member).await?;
                     invites::handler::handle_member_add(ctx, data, new_member).await?;
+                    security::join::handle_member_add(ctx, data, new_member).await?;
+                }
+
+                if let serenity::FullEvent::GuildAuditLogEntryCreate { entry, guild_id } = event {
+                    security::nuke::handle_audit_entry(ctx, data, *guild_id, entry).await?;
+                }
+
+                if let serenity::FullEvent::GuildMemberUpdate { event, .. } = event {
+                    if event.guild_id == data.config.guild.guild_id {
+                        let settings = security::settings(data);
+                        security::quarantine::enforce_hold(
+                            ctx,
+                            data,
+                            &settings,
+                            event.guild_id,
+                            event.user.id,
+                            &event.roles,
+                        )
+                        .await?;
+                    }
                 }
 
                 if let serenity::FullEvent::GuildMemberRemoval {
@@ -237,6 +272,7 @@ async fn main() -> Result<(), Error> {
                     db: pool,
                     settings,
                     invite_cache: invites::InviteCache::default(),
+                    security_state: security::SecurityState::default(),
                 };
                 invites::handler::init_cache(ctx, &data).await;
 
