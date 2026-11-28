@@ -3,32 +3,55 @@ use crate::levels::{self, handler};
 use crate::{Context, Error};
 use poise::serenity_prelude as serenity;
 
-/// 自分または指定ユーザーのレベルを表示する
+/// 自分または指定ユーザーのレベルカードを表示する
 #[poise::command(slash_command, guild_only)]
 pub async fn rank(
     ctx: Context<'_>,
     #[description = "対象ユーザー（省略時は自分）"] user: Option<serenity::User>,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    // アバターの取得と描画に数秒かかることがあるので先に応答を保留する
+    ctx.defer().await?;
     let target = user.as_ref().unwrap_or_else(|| ctx.author());
     let data = ctx.data();
     let state = db::get_user_xp(&data.db, guild_id.get() as i64, target.id.get() as i64).await?;
-    let (level, into, needed) = levels::level_progress(state.xp);
-    let position = db::xp_rank_position(&data.db, guild_id.get() as i64, state.xp).await?;
-    let embed = serenity::CreateEmbed::new()
-        .title(format!("<@{}> のレベル", target.id.get()))
-        .field("レベル", level.to_string(), true)
-        .field("総XP", state.xp.to_string(), true)
-        .field("順位", format!("#{position}"), true)
-        .field(
-            "次のレベルまで",
-            format!(
-                "あと {} XP（現在レベル内 {into} / {needed}）",
-                needed - into
-            ),
-            false,
-        );
-    ctx.send(poise::CreateReply::default().embed(embed)).await?;
+    match handler::card_png(
+        ctx.serenity_context(),
+        data,
+        guild_id,
+        target.id,
+        state.xp,
+        None,
+    )
+    .await
+    {
+        Ok(png) => {
+            ctx.send(
+                poise::CreateReply::default()
+                    .attachment(serenity::CreateAttachment::bytes(png, "rank.png")),
+            )
+            .await?;
+        }
+        Err(e) => {
+            tracing::warn!("レベルカードの生成に失敗（埋め込みで表示します）: {e}");
+            let (level, into, needed) = levels::level_progress(state.xp);
+            let position = db::xp_rank_position(&data.db, guild_id.get() as i64, state.xp).await?;
+            let embed = serenity::CreateEmbed::new()
+                .title(format!("{} のレベル", target.name))
+                .field("レベル", level.to_string(), true)
+                .field("総XP", state.xp.to_string(), true)
+                .field("順位", format!("#{position}"), true)
+                .field(
+                    "次のレベルまで",
+                    format!(
+                        "あと {} XP（現在レベル内 {into} / {needed}）",
+                        needed - into
+                    ),
+                    false,
+                );
+            ctx.send(poise::CreateReply::default().embed(embed)).await?;
+        }
+    }
     Ok(())
 }
 

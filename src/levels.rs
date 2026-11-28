@@ -1,3 +1,4 @@
+pub mod card;
 pub mod command;
 pub mod handler;
 
@@ -22,6 +23,8 @@ pub struct LevelSettings {
     pub invite_xp: i64,
     /// レベルアップ通知を出すか。
     pub announce: bool,
+    /// レベルアップ通知にレベルカード画像を付けるか。
+    pub level_card: bool,
     /// レベルアップ通知の送信先。None なら発言したチャンネル（発言以外の経路では通知しない）。
     pub announce_channel_id: Option<u64>,
     /// XP対象外のチャンネル。
@@ -40,6 +43,7 @@ impl Default for LevelSettings {
             dareda_xp: 50,
             invite_xp: 100,
             announce: true,
+            level_card: true,
             announce_channel_id: None,
             excluded_channel_ids: Vec::new(),
             excluded_role_ids: Vec::new(),
