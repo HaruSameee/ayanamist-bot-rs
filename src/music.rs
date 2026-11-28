@@ -67,9 +67,10 @@ pub struct MusicState {
 impl MusicState {
     /// ギルドの現在音量。未設定なら設定のデフォルトを使う。
     pub fn volume(&self, guild_id: u64, settings: &MusicSettings) -> f32 {
-        self.volumes.get(&guild_id).map(|v| *v).unwrap_or_else(|| {
-            clamp_volume_percent(settings.default_volume_percent)
-        })
+        self.volumes
+            .get(&guild_id)
+            .map(|v| *v)
+            .unwrap_or_else(|| clamp_volume_percent(settings.default_volume_percent))
     }
 
     /// ギルドのトラック情報を掃除する（stop / 退出時）。
@@ -139,10 +140,7 @@ mod tests {
         assert_eq!(format_duration(None), "--:--");
         assert_eq!(format_duration(Some(Duration::from_secs(5))), "0:05");
         assert_eq!(format_duration(Some(Duration::from_secs(185))), "3:05");
-        assert_eq!(
-            format_duration(Some(Duration::from_secs(3725))),
-            "1:02:05"
-        );
+        assert_eq!(format_duration(Some(Duration::from_secs(3725))), "1:02:05");
     }
 
     #[test]

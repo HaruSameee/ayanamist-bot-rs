@@ -195,8 +195,7 @@ async fn main() -> Result<(), Error> {
                 }
 
                 if let serenity::FullEvent::VoiceStateUpdate { new, .. } = event
-                    && let Err(e) =
-                        music::handler::handle_voice_state_update(ctx, data, new).await
+                    && let Err(e) = music::handler::handle_voice_state_update(ctx, data, new).await
                 {
                     tracing::error!("music ハンドラでエラー: {e}");
                 }

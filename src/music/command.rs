@@ -472,11 +472,7 @@ pub async fn nowplaying(ctx: Context<'_>) -> Result<(), Error> {
         .track_info
         .get(&(guild_id.get(), handle.uuid()));
     let (title, duration, requester) = match &info {
-        Some(info) => (
-            info.title.clone(),
-            info.duration,
-            info.requester_id,
-        ),
+        Some(info) => (info.title.clone(), info.duration, info.requester_id),
         None => ("不明なタイトル".to_string(), None, 0),
     };
     let position = handle
@@ -505,8 +501,7 @@ pub async fn volume(
     let state = &ctx.data().music_state;
     let Some(percent) = percent else {
         let current = (state.volume(guild_id.get(), &settings) * 100.0).round() as u32;
-        ctx.say(format!("🔊 現在の音量は {current}% です"))
-            .await?;
+        ctx.say(format!("🔊 現在の音量は {current}% です")).await?;
         return Ok(());
     };
     let value = music::clamp_volume_percent(percent);
