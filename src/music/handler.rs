@@ -39,20 +39,27 @@ pub async fn handle_voice_state_update(
         else {
             return Ok(());
         };
-        // bot のチャンネルに残っている「人間」の人数
-        guild
+        // bot のチャンネルに残っている「人間」の人数。
+        // キャッシュへの反映がイベント発火前か後かに依存しないよう、
+        // イベント対象のユーザーはキャッシュから外し、イベント内容で数え直す。
+        let is_bot = |user_id: serenity::UserId| {
+            user_id == bot_id
+                || guild
+                    .members
+                    .get(&user_id)
+                    .map(|member| member.user.bot)
+                    .unwrap_or(false)
+        };
+        let mut count = guild
             .voice_states
             .values()
             .filter(|state| state.channel_id == Some(bot_channel))
-            .filter(|state| {
-                state.user_id != bot_id
-                    && !guild
-                        .members
-                        .get(&state.user_id)
-                        .map(|member| member.user.bot)
-                        .unwrap_or(false)
-            })
-            .count()
+            .filter(|state| state.user_id != new.user_id && !is_bot(state.user_id))
+            .count();
+        if new.channel_id == Some(bot_channel) && !is_bot(new.user_id) {
+            count += 1;
+        }
+        count
     };
     if humans > 0 {
         return Ok(());

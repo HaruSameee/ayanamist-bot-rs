@@ -98,6 +98,13 @@ async fn ensure_joined(
         return Ok(None);
     };
     if let Some(call) = manager.get(guild_id) {
+        // 別の VC に接続中なら、実行者の VC へ移動する
+        if let Some(author_channel) = author_voice_channel(ctx, guild_id)
+            && bot_voice_channel(ctx, guild_id) != Some(author_channel)
+        {
+            let mut call = call.lock().await;
+            let _ = call.join(author_channel).await;
+        }
         return Ok(Some(call));
     }
     let Some(channel_id) = author_voice_channel(ctx, guild_id) else {
@@ -222,11 +229,11 @@ pub async fn play(
         .await?;
         return Ok(());
     }
+    // 接続や yt-dlp の解決に時間がかかるため、早めに defer する
+    ctx.defer().await?;
     let Some(call) = ensure_joined(ctx, guild_id).await? else {
         return Ok(());
     };
-    // yt-dlp の解決やメタデータ取得に時間がかかるため先に defer する
-    ctx.defer().await?;
 
     let http = ctx.data().http_client.clone();
     let mut fallback_title = "不明なタイトル".to_string();
@@ -246,6 +253,12 @@ pub async fn play(
     };
 
     let metadata = input.aux_metadata().await.ok();
+    if query.is_some() && metadata.is_none() {
+        // YouTube の解決に失敗した URL / 検索は、キューに入れても再生できない
+        ctx.say("音源を解決できませんでした。URL を確認するか、別の検索ワードで試してください。")
+            .await?;
+        return Ok(());
+    }
     let duration = metadata.as_ref().and_then(|meta| meta.duration);
     if file.is_some()
         && let Some(duration) = duration
@@ -276,6 +289,17 @@ pub async fn play(
     );
     let position = {
         let call = call.lock().await;
+        // 終了・スキップ済みトラックの表示情報を掃除する（溜まり続けるため）
+        let live: Vec<uuid::Uuid> = call
+            .queue()
+            .current_queue()
+            .iter()
+            .map(|handle| handle.uuid())
+            .collect();
+        ctx.data()
+            .music_state
+            .track_info
+            .retain(|(gid, uuid), _| *gid != guild_id.get() || live.contains(uuid));
         call.queue().len()
     };
     ctx.say(format!(
