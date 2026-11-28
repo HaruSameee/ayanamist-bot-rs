@@ -1,0 +1,605 @@
+//! 音楽コマンド群。利用条件は「管理者（ADMINISTRATOR）または DJ ロール」。
+//! 音源は YouTube の URL / 検索（yt-dlp）と、添付ファイル
+//! （30MB 以内・5分以内、Discord CDN からのストリーミング）。
+
+use crate::music::{self, MusicSettings, QueryKind, TrackInfo};
+use crate::{Context, Error};
+use poise::serenity_prelude as serenity;
+use serenity::{ChannelId, GuildId};
+use songbird::input::{HttpRequest, Input, YoutubeDl};
+use songbird::tracks::LoopState;
+use std::sync::Arc;
+
+/// 前提チェック（ギルド内・有効・利用権限）。失敗時は返信して None を返す。
+async fn guard(ctx: Context<'_>) -> Result<Option<(GuildId, MusicSettings)>, Error> {
+    let Some(guild_id) = ctx.guild_id() else {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("ギルド内でのみ使えます")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(None);
+    };
+    let settings = music::settings(ctx.data());
+    if !settings.enabled {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("音楽機能は無効化されています。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(None);
+    }
+    if !has_access(ctx, &settings).await {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("音楽機能を使う権限がありません（管理者または DJ ロールが必要です）。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(None);
+    }
+    Ok(Some((guild_id, settings)))
+}
+
+/// 管理者または DJ ロールを持つか。
+async fn has_access(ctx: Context<'_>, settings: &MusicSettings) -> bool {
+    let Some(member) = ctx.author_member().await else {
+        return false;
+    };
+    if let Some(dj_role) = settings.dj_role_id
+        && member.roles.iter().any(|role| role.get() == dj_role)
+    {
+        return true;
+    }
+    let Some(guild) = ctx.guild() else {
+        return false;
+    };
+    if guild.owner_id == member.user.id {
+        return true;
+    }
+    let mut permissions = guild
+        .roles
+        .get(&serenity::RoleId::new(guild.id.get()))
+        .map(|role| role.permissions)
+        .unwrap_or_default();
+    for role_id in &member.roles {
+        if let Some(role) = guild.roles.get(role_id) {
+            permissions |= role.permissions;
+        }
+    }
+    permissions.contains(serenity::Permissions::ADMINISTRATOR)
+}
+
+/// 実行者が接続している VC。
+fn author_voice_channel(ctx: Context<'_>, _guild_id: GuildId) -> Option<ChannelId> {
+    ctx.guild()?
+        .voice_states
+        .get(&ctx.author().id)
+        .and_then(|state| state.channel_id)
+}
+
+/// bot が接続している VC（キャッシュのボイスステートから）。
+fn bot_voice_channel(ctx: Context<'_>, _guild_id: GuildId) -> Option<ChannelId> {
+    let bot_id = ctx.serenity_context().cache.current_user().id;
+    ctx.guild()?
+        .voice_states
+        .get(&bot_id)
+        .and_then(|state| state.channel_id)
+}
+
+/// bot がギルドの VC に接続していなければ、実行者の VC へ接続する。
+async fn ensure_joined(
+    ctx: Context<'_>,
+    guild_id: GuildId,
+) -> Result<Option<Arc<tokio::sync::Mutex<songbird::Call>>>, Error> {
+    let Some(manager) = songbird::get(ctx.serenity_context()).await else {
+        return Ok(None);
+    };
+    if let Some(call) = manager.get(guild_id) {
+        // 別の VC に接続中なら、実行者の VC へ移動する
+        if let Some(author_channel) = author_voice_channel(ctx, guild_id)
+            && bot_voice_channel(ctx, guild_id) != Some(author_channel)
+        {
+            let mut call = call.lock().await;
+            let _ = call.join(author_channel).await;
+        }
+        return Ok(Some(call));
+    }
+    let Some(channel_id) = author_voice_channel(ctx, guild_id) else {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("先にボイスチャンネルへ接続してください。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(None);
+    };
+    match manager.join(guild_id, channel_id).await {
+        Ok(call) => Ok(Some(call)),
+        Err(e) => {
+            tracing::error!("VC への接続に失敗: {e}");
+            ctx.send(
+                poise::CreateReply::default()
+                    .content("ボイスチャンネルへの接続に失敗しました。")
+                    .ephemeral(true),
+            )
+            .await?;
+            Ok(None)
+        }
+    }
+}
+
+/// 接続中の Call を返す（未接続なら案内して None）。
+async fn current_call(
+    ctx: Context<'_>,
+    guild_id: GuildId,
+) -> Result<Option<Arc<tokio::sync::Mutex<songbird::Call>>>, Error> {
+    let manager = songbird::get(ctx.serenity_context()).await;
+    match manager.and_then(|m| m.get(guild_id)) {
+        Some(call) => Ok(Some(call)),
+        None => {
+            ctx.send(
+                poise::CreateReply::default()
+                    .content("bot はボイスチャンネルに接続していません。")
+                    .ephemeral(true),
+            )
+            .await?;
+            Ok(None)
+        }
+    }
+}
+
+/// VC に接続する
+#[poise::command(slash_command, guild_only)]
+pub async fn join(ctx: Context<'_>) -> Result<(), Error> {
+    let Some((guild_id, _settings)) = guard(ctx).await? else {
+        return Ok(());
+    };
+    let Some(manager) = songbird::get(ctx.serenity_context()).await else {
+        return Ok(());
+    };
+    let Some(channel_id) = author_voice_channel(ctx, guild_id) else {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("先にボイスチャンネルへ接続してください。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    };
+    if manager.get(guild_id).is_some() {
+        // 既に接続している場合は実行者のチャンネルへ移動する
+        if bot_voice_channel(ctx, guild_id) != Some(channel_id)
+            && let Some(call) = manager.get(guild_id)
+        {
+            let mut call = call.lock().await;
+            let _ = call.join(channel_id).await;
+        }
+        ctx.say(format!("🔊 <#{channel_id}> に接続しました"))
+            .await?;
+        return Ok(());
+    }
+    match manager.join(guild_id, channel_id).await {
+        Ok(_) => {
+            ctx.say(format!("🔊 <#{channel_id}> に接続しました"))
+                .await?;
+        }
+        Err(e) => {
+            tracing::error!("VC への接続に失敗: {e}");
+            ctx.send(
+                poise::CreateReply::default()
+                    .content("ボイスチャンネルへの接続に失敗しました。")
+                    .ephemeral(true),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// 曲を再生する（YouTube の URL / 検索ワード / 添付ファイル）
+#[poise::command(slash_command, guild_only)]
+pub async fn play(
+    ctx: Context<'_>,
+    #[description = "YouTube の URL または検索ワード"] query: Option<String>,
+    #[description = "音声ファイルの添付（30MB以内・5分以内）"] file: Option<serenity::Attachment>,
+) -> Result<(), Error> {
+    let Some((guild_id, settings)) = guard(ctx).await? else {
+        return Ok(());
+    };
+    if query.is_none() && file.is_none() {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("URL / 検索ワード / 添付ファイルのいずれかを指定してください。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    }
+    if let Some(attachment) = &file
+        && attachment.size as u64 > music::MAX_ATTACHMENT_BYTES
+    {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("添付ファイルが大きすぎます（上限 30MB）。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    }
+    // 接続や yt-dlp の解決に時間がかかるため、早めに defer する
+    ctx.defer().await?;
+    let Some(call) = ensure_joined(ctx, guild_id).await? else {
+        return Ok(());
+    };
+
+    let http = ctx.data().http_client.clone();
+    let mut fallback_title = "不明なタイトル".to_string();
+    let mut input: Input = match (&query, &file) {
+        (_, Some(attachment)) => {
+            fallback_title = attachment.filename.clone();
+            HttpRequest::new(http, attachment.url.clone()).into()
+        }
+        (Some(query), None) => match music::classify_query(query) {
+            QueryKind::Url => YoutubeDl::new(http, query.trim().to_string()).into(),
+            QueryKind::Search => {
+                fallback_title = query.clone();
+                YoutubeDl::new_search(http, query.trim().to_string()).into()
+            }
+        },
+        (None, None) => unreachable!(),
+    };
+
+    let metadata = input.aux_metadata().await.ok();
+    if query.is_some() && metadata.is_none() {
+        // YouTube の解決に失敗した URL / 検索は、キューに入れても再生できない
+        ctx.say("音源を解決できませんでした。URL を確認するか、別の検索ワードで試してください。")
+            .await?;
+        return Ok(());
+    }
+    let duration = metadata.as_ref().and_then(|meta| meta.duration);
+    if file.is_some()
+        && let Some(duration) = duration
+        && duration > music::MAX_ATTACHMENT_DURATION
+    {
+        ctx.say("添付ファイルが長すぎます（上限 5分）。").await?;
+        return Ok(());
+    }
+    let title = metadata
+        .as_ref()
+        .and_then(|meta| meta.track.clone().or_else(|| meta.title.clone()))
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or(fallback_title);
+
+    let volume = ctx.data().music_state.volume(guild_id.get(), &settings);
+    let handle = {
+        let mut call = call.lock().await;
+        call.enqueue_input(input).await
+    };
+    let _ = handle.set_volume(volume);
+    ctx.data().music_state.track_info.insert(
+        (guild_id.get(), handle.uuid()),
+        TrackInfo {
+            title: title.clone(),
+            duration,
+            requester_id: ctx.author().id.get(),
+        },
+    );
+    let position = {
+        let call = call.lock().await;
+        // 終了・スキップ済みトラックの表示情報を掃除する（溜まり続けるため）
+        let live: Vec<uuid::Uuid> = call
+            .queue()
+            .current_queue()
+            .iter()
+            .map(|handle| handle.uuid())
+            .collect();
+        ctx.data()
+            .music_state
+            .track_info
+            .retain(|(gid, uuid), _| *gid != guild_id.get() || live.contains(uuid));
+        call.queue().len()
+    };
+    ctx.say(format!(
+        "🎵 キューに追加しました（{position} 番目）: **{title}**（{}）",
+        music::format_duration(duration)
+    ))
+    .await?;
+    Ok(())
+}
+
+/// 再生中の曲をスキップする
+#[poise::command(slash_command, guild_only)]
+pub async fn skip(ctx: Context<'_>) -> Result<(), Error> {
+    let Some((guild_id, _settings)) = guard(ctx).await? else {
+        return Ok(());
+    };
+    let Some(call) = current_call(ctx, guild_id).await? else {
+        return Ok(());
+    };
+    let call = call.lock().await;
+    match call.queue().current() {
+        Some(_) => {
+            let _ = call.queue().skip();
+            ctx.say("⏭ スキップしました").await?;
+        }
+        None => {
+            ctx.send(
+                poise::CreateReply::default()
+                    .content("再生中の曲がありません。")
+                    .ephemeral(true),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// 再生を止めてキューを空にする
+#[poise::command(slash_command, guild_only)]
+pub async fn stop(ctx: Context<'_>) -> Result<(), Error> {
+    let Some((guild_id, _settings)) = guard(ctx).await? else {
+        return Ok(());
+    };
+    let Some(call) = current_call(ctx, guild_id).await? else {
+        return Ok(());
+    };
+    {
+        let call = call.lock().await;
+        call.queue().stop();
+    }
+    ctx.data().music_state.clear_guild(guild_id.get());
+    ctx.say("⏹ 停止してキューを空にしました").await?;
+    Ok(())
+}
+
+/// VC から退出する
+#[poise::command(slash_command, guild_only)]
+pub async fn leave(ctx: Context<'_>) -> Result<(), Error> {
+    let Some((guild_id, _settings)) = guard(ctx).await? else {
+        return Ok(());
+    };
+    let Some(manager) = songbird::get(ctx.serenity_context()).await else {
+        return Ok(());
+    };
+    if manager.get(guild_id).is_none() {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("bot はボイスチャンネルに接続していません。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    }
+    let _ = manager.remove(guild_id).await;
+    ctx.data().music_state.clear_guild(guild_id.get());
+    ctx.say("👋 退出しました").await?;
+    Ok(())
+}
+
+/// 一時停止する
+#[poise::command(slash_command, guild_only)]
+pub async fn pause(ctx: Context<'_>) -> Result<(), Error> {
+    let Some((guild_id, _settings)) = guard(ctx).await? else {
+        return Ok(());
+    };
+    let Some(call) = current_call(ctx, guild_id).await? else {
+        return Ok(());
+    };
+    let call = call.lock().await;
+    let _ = call.queue().pause();
+    ctx.say("⏸ 一時停止しました").await?;
+    Ok(())
+}
+
+/// 再生を再開する
+#[poise::command(slash_command, guild_only)]
+pub async fn resume(ctx: Context<'_>) -> Result<(), Error> {
+    let Some((guild_id, _settings)) = guard(ctx).await? else {
+        return Ok(());
+    };
+    let Some(call) = current_call(ctx, guild_id).await? else {
+        return Ok(());
+    };
+    let call = call.lock().await;
+    let _ = call.queue().resume();
+    ctx.say("▶ 再開しました").await?;
+    Ok(())
+}
+
+/// 再生キューを表示する
+#[poise::command(slash_command, guild_only)]
+pub async fn queue(ctx: Context<'_>) -> Result<(), Error> {
+    let Some((guild_id, _settings)) = guard(ctx).await? else {
+        return Ok(());
+    };
+    let Some(call) = current_call(ctx, guild_id).await? else {
+        return Ok(());
+    };
+    let handles = {
+        let call = call.lock().await;
+        call.queue().current_queue()
+    };
+    if handles.is_empty() {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("キューは空です。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    }
+    let state = &ctx.data().music_state;
+    let mut lines = Vec::new();
+    for (index, handle) in handles.iter().enumerate().take(11) {
+        let info = state.track_info.get(&(guild_id.get(), handle.uuid()));
+        let (title, duration, requester) = match &info {
+            Some(info) => (
+                info.title.clone(),
+                music::format_duration(info.duration),
+                info.requester_id,
+            ),
+            None => ("不明なタイトル".to_string(), "--:--".to_string(), 0),
+        };
+        if index == 0 {
+            let position = handle
+                .get_info()
+                .await
+                .map(|state| music::format_duration(Some(state.position)))
+                .unwrap_or_else(|_| "0:00".to_string());
+            lines.push(format!(
+                "▶ **{title}**（{position} / {duration}）— <@{requester}>"
+            ));
+        } else {
+            lines.push(format!(
+                "{index}. **{title}**（{duration}）— <@{requester}>"
+            ));
+        }
+    }
+    if handles.len() > 11 {
+        lines.push(format!("…ほか {} 件", handles.len() - 11));
+    }
+    let embed = serenity::CreateEmbed::new()
+        .title("🎶 再生キュー")
+        .description(lines.join("\n"));
+    ctx.send(poise::CreateReply::default().embed(embed)).await?;
+    Ok(())
+}
+
+/// 再生中の曲を表示する
+#[poise::command(slash_command, guild_only)]
+pub async fn nowplaying(ctx: Context<'_>) -> Result<(), Error> {
+    let Some((guild_id, _settings)) = guard(ctx).await? else {
+        return Ok(());
+    };
+    let Some(call) = current_call(ctx, guild_id).await? else {
+        return Ok(());
+    };
+    let current = {
+        let call = call.lock().await;
+        call.queue().current()
+    };
+    let Some(handle) = current else {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("再生中の曲がありません。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    };
+    let info = ctx
+        .data()
+        .music_state
+        .track_info
+        .get(&(guild_id.get(), handle.uuid()));
+    let (title, duration, requester) = match &info {
+        Some(info) => (info.title.clone(), info.duration, info.requester_id),
+        None => ("不明なタイトル".to_string(), None, 0),
+    };
+    let position = handle
+        .get_info()
+        .await
+        .map(|state| state.position)
+        .unwrap_or_default();
+    ctx.say(format!(
+        "🎵 再生中: **{title}**（{} / {}）— <@{requester}>",
+        music::format_duration(Some(position)),
+        music::format_duration(duration)
+    ))
+    .await?;
+    Ok(())
+}
+
+/// 音量を表示・変更する（0〜200%）
+#[poise::command(slash_command, guild_only)]
+pub async fn volume(
+    ctx: Context<'_>,
+    #[description = "音量（0〜200、省略時は現在値を表示）"] percent: Option<u32>,
+) -> Result<(), Error> {
+    let Some((guild_id, settings)) = guard(ctx).await? else {
+        return Ok(());
+    };
+    let state = &ctx.data().music_state;
+    let Some(percent) = percent else {
+        let current = (state.volume(guild_id.get(), &settings) * 100.0).round() as u32;
+        ctx.say(format!("🔊 現在の音量は {current}% です")).await?;
+        return Ok(());
+    };
+    let value = music::clamp_volume_percent(percent);
+    state.volumes.insert(guild_id.get(), value);
+    if let Some(call) = songbird::get(ctx.serenity_context())
+        .await
+        .and_then(|manager| manager.get(guild_id))
+    {
+        let call = call.lock().await;
+        if let Some(current) = call.queue().current() {
+            let _ = current.set_volume(value);
+        }
+    }
+    ctx.say(format!("🔊 音量を {}% にしました", percent.min(200)))
+        .await?;
+    Ok(())
+}
+
+/// 再生中の曲のループを切り替える
+#[poise::command(slash_command, guild_only, rename = "loop")]
+pub async fn loop_cmd(ctx: Context<'_>) -> Result<(), Error> {
+    let Some((guild_id, _settings)) = guard(ctx).await? else {
+        return Ok(());
+    };
+    let Some(call) = current_call(ctx, guild_id).await? else {
+        return Ok(());
+    };
+    let current = {
+        let call = call.lock().await;
+        call.queue().current()
+    };
+    let Some(handle) = current else {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("再生中の曲がありません。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    };
+    let looping = handle
+        .get_info()
+        .await
+        .map(|state| !matches!(state.loops, LoopState::Finite(0)))
+        .unwrap_or(false);
+    if looping {
+        let _ = handle.disable_loop();
+        ctx.say("🔂 ループを無効にしました").await?;
+    } else {
+        let _ = handle.enable_loop();
+        ctx.say("🔂 ループを有効にしました").await?;
+    }
+    Ok(())
+}
+
+/// キューをシャッフルする（再生中の曲はそのまま）
+#[poise::command(slash_command, guild_only)]
+pub async fn shuffle(ctx: Context<'_>) -> Result<(), Error> {
+    let Some((guild_id, _settings)) = guard(ctx).await? else {
+        return Ok(());
+    };
+    let Some(call) = current_call(ctx, guild_id).await? else {
+        return Ok(());
+    };
+    {
+        let call = call.lock().await;
+        call.queue().modify_queue(|deque| {
+            use rand::seq::SliceRandom;
+            let items = deque.make_contiguous();
+            if items.len() > 2 {
+                items[1..].shuffle(&mut rand::thread_rng());
+            }
+        });
+    }
+    ctx.say("🔀 キューをシャッフルしました").await?;
+    Ok(())
+}

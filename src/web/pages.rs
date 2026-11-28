@@ -11,7 +11,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 /// 設定モジュールの一覧（名前, 説明）。
-const MODULES: [(&str, &str); 6] = [
+const MODULES: [(&str, &str); 7] = [
     (
         "verify",
         "認証（CAPTCHA）のロール等 ※一部は config.toml と併用",
@@ -30,6 +30,7 @@ const MODULES: [(&str, &str); 6] = [
         "security",
         "セキュリティ（隔離・AutoMod・Join Gate・Anti-Nuke）",
     ),
+    ("music", "音楽再生（DJロール・デフォルト音量・自動退出）"),
 ];
 
 fn module_known(module: &str) -> bool {
@@ -92,6 +93,13 @@ fn validate_module_json(module: &str, text: &str) -> Result<serde_json::Value, S
                 return Err(
                     "join_gate.timeout_secs は2419200（28日）以下にしてください".to_string()
                 );
+            }
+        }
+        "music" => {
+            let parsed: crate::music::MusicSettings = serde_json::from_value(value.clone())
+                .map_err(|e| format!("music 設定の検証エラー: {e}"))?;
+            if parsed.default_volume_percent > 200 {
+                return Err("default_volume_percent は0〜200で指定してください".to_string());
             }
         }
         "verify" => {
