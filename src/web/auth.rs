@@ -88,7 +88,8 @@ fn sign(secret: &[u8], payload_b64: &str) -> String {
 }
 
 fn hex_decode(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
+    // 非 ASCII が混ざると &text[i..i + 2] のスライスが境界で panic するため弾く
+    if !text.is_ascii() || !text.len().is_multiple_of(2) {
         return None;
     }
     (0..text.len())
@@ -231,6 +232,26 @@ pub async fn require_admin(state: &WebState, headers: &HeaderMap) -> Result<Sess
         Ok(user)
     } else {
         Err(forbidden_page())
+    }
+}
+
+/// サーバーオーナー本人だけを確認する。security モジュールの保存用:
+/// 乗っ取られた管理者が Anti-Nuke を切ったり自分を信頼リストへ入れたり
+/// できないよう、ADMINISTRATOR では足りない操作に使う。
+#[allow(clippy::result_large_err)]
+pub async fn require_owner(state: &WebState, headers: &HeaderMap) -> Result<SessionUser, Response> {
+    let user = require_user(state, headers)?;
+    let guild = state
+        .http
+        .get_guild(serenity::GuildId::new(state.guild_id()))
+        .await;
+    if guild.is_ok_and(|guild| guild.owner_id.get() == user.uid) {
+        Ok(user)
+    } else {
+        Err(error_page(
+            StatusCode::FORBIDDEN,
+            "この操作はサーバーオーナーのみが行えます",
+        ))
     }
 }
 

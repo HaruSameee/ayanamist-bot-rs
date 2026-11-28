@@ -1054,6 +1054,43 @@ pub async fn get_quarantine(
     }
 }
 
+/// 隔離レコード（保存ロール＋監査情報）。解除失敗時の復旧に使う。
+#[derive(Debug, Clone)]
+pub struct QuarantineRecord {
+    pub saved_roles: Vec<i64>,
+    pub reason: Option<String>,
+    pub author_id: i64,
+    pub created_at: i64,
+}
+
+pub async fn get_quarantine_record(
+    pool: &SqlitePool,
+    guild_id: i64,
+    user_id: i64,
+) -> Result<Option<QuarantineRecord>, Error> {
+    let row = sqlx::query(
+        "SELECT saved_roles, reason, author_id, created_at FROM quarantine \
+         WHERE guild_id = ?1 AND user_id = ?2",
+    )
+    .bind(guild_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    match row {
+        Some(row) => {
+            use sqlx::Row;
+            let json: String = row.try_get("saved_roles")?;
+            Ok(Some(QuarantineRecord {
+                saved_roles: serde_json::from_str(&json)?,
+                reason: row.try_get("reason")?,
+                author_id: row.try_get("author_id")?,
+                created_at: row.try_get("created_at")?,
+            }))
+        }
+        None => Ok(None),
+    }
+}
+
 /// 隔離レコードを削除する。
 pub async fn delete_quarantine(
     pool: &SqlitePool,

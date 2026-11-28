@@ -74,6 +74,15 @@ pub async fn unquarantine(
     #[description = "対象メンバー"] user: serenity::Member,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    if let Err(message) = crate::roles::check_target_hierarchy(ctx, guild_id, user.user.id).await {
+        ctx.send(
+            poise::CreateReply::default()
+                .content(message)
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    }
     let data = ctx.data();
     if !security::quarantine::release_member(ctx.serenity_context(), data, guild_id, user.user.id)
         .await?
@@ -221,13 +230,37 @@ async fn set_lock(ctx: Context<'_>, channel: &GuildChannel, locked: bool) -> Res
         let Some(state) = db::get_channel_lock_state(&data.db, guild_id, channel_id).await? else {
             return Ok(false); // bot がロックした記録が無いチャンネルは触らない
         };
+        // 復元するのは SEND_MESSAGES のビットだけにする。ロック中に管理者が
+        // 変えた他の権限ビットまで保存時点の値へ戻すと、その変更が消えてしまう。
+        let send = Permissions::SEND_MESSAGES;
+        let current = existing.cloned();
         overwrites.retain(|o| o.kind != PermissionOverwriteType::Role(everyone));
+        let (mut allow, mut deny) = match &current {
+            Some(o) => (o.allow, o.deny),
+            None => (Permissions::empty(), Permissions::empty()),
+        };
         if state.had_overwrite {
+            let prev_allow = Permissions::from_bits_truncate(state.prev_allow_bits as u64);
+            let prev_deny = Permissions::from_bits_truncate(state.prev_deny_bits as u64);
+            allow = (allow & !send) | (prev_allow & send);
+            deny = (deny & !send) | (prev_deny & send);
             overwrites.push(PermissionOverwrite {
-                allow: Permissions::from_bits_truncate(state.prev_allow_bits as u64),
-                deny: Permissions::from_bits_truncate(state.prev_deny_bits as u64),
+                allow,
+                deny,
                 kind: PermissionOverwriteType::Role(everyone),
             });
+        } else {
+            // 元々上書きが無かったチャンネル: ロックで付けた SEND の deny を外す。
+            // 他のビットが残っていれば上書き自体は残し、空なら付けない（= 削除）。
+            allow &= !send;
+            deny &= !send;
+            if !allow.is_empty() || !deny.is_empty() {
+                overwrites.push(PermissionOverwrite {
+                    allow,
+                    deny,
+                    kind: PermissionOverwriteType::Role(everyone),
+                });
+            }
         }
         db::delete_channel_lock_state(&data.db, guild_id, channel_id).await?;
     }

@@ -124,7 +124,14 @@ pub async fn check_target_hierarchy(
     if view.owner_id == target_id {
         return Err("サーバーオーナーには使えません".to_string());
     }
-    let target = fetch_member(ctx, guild_id, target_id).await?;
+    // 対象メンバーの取得。404（ギルドメンバーでない）のときだけ階層比較を
+    // 飛ばす。退出者や未参加者には比較する役職がないためで、自分・オーナーの
+    // 除外は上の段で済ませてある。それ以外の取得失敗は安全側に倒して弾く。
+    let target = match guild_id.member(ctx.http(), target_id).await {
+        Ok(member) => member,
+        Err(e) if is_not_found(&e) => return Ok(()),
+        Err(e) => return Err(format!("メンバー情報の取得に失敗しました: {e}")),
+    };
     if view.owner_id != ctx.author().id {
         let author = fetch_member(ctx, guild_id, ctx.author().id).await?;
         if top_role_position(&view.roles, &target) >= top_role_position(&view.roles, &author) {
@@ -140,19 +147,49 @@ pub async fn check_target_hierarchy(
     Ok(())
 }
 
-/// 対象がギルドメンバーである場合にだけ階層チェックを行う版。
-/// /ban や /hackban はサーバーを抜けた・未参加のユーザーも対象にできるため、
-/// メンバーでない相手は比較する役職がなく、そのまま通す。
-/// メンバーである相手（上位者を含む）には通常のチェックが効く。
-pub async fn check_target_hierarchy_if_member(
-    ctx: Context<'_>,
+/// Discord API の 404（対象が存在しない）かどうか。
+fn is_not_found(error: &serenity::Error) -> bool {
+    matches!(
+        error,
+        serenity::Error::Http(http)
+            if http.status_code().map(|code| code.as_u16()) == Some(404)
+    )
+}
+
+/// 付与してよいロールだけに絞る（付与時の再検証）。
+/// 設定時に検証していても、修正前に保存された DB の行や、後から権限が
+/// 変わったロールが残っている可能性があるため、実際に付与する直前にも
+/// 「危険な権限を持たない」「bot の最上位ロールより下」を確認する。
+pub async fn filter_grantable_roles(
+    ctx: &serenity::Context,
     guild_id: GuildId,
-    target_id: UserId,
-) -> Result<(), String> {
-    if guild_id.member(ctx.http(), target_id).await.is_err() {
-        return Ok(());
-    }
-    check_target_hierarchy(ctx, guild_id, target_id).await
+    candidates: &[serenity::RoleId],
+) -> Vec<serenity::RoleId> {
+    // CacheRef は Send ではなく Drop を持つため、await の前に落とす
+    let cached_roles = { ctx.cache.guild(guild_id).map(|guild| guild.roles.clone()) };
+    let roles: HashMap<RoleId, Role> = match cached_roles {
+        Some(roles) => roles,
+        None => match guild_id.roles(&ctx.http).await {
+            Ok(map) => map,
+            Err(e) => {
+                tracing::warn!("ロール一覧の取得に失敗したため付与を中止します: {e}");
+                return Vec::new();
+            }
+        },
+    };
+    let bot_id = ctx.cache.current_user().id;
+    let bot_top = match guild_id.member(&ctx.http, bot_id).await {
+        Ok(bot_member) => top_role_position(&roles, &bot_member),
+        Err(_) => u16::MAX,
+    };
+    candidates
+        .iter()
+        .copied()
+        .filter(|role_id| match roles.get(role_id) {
+            Some(role) => !is_dangerous_role(role) && role.position < bot_top,
+            None => false,
+        })
+        .collect()
 }
 
 #[cfg(test)]

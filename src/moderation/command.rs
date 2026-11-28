@@ -65,27 +65,6 @@ async fn check_hierarchy(
     }
 }
 
-/// 階層チェック（対象がメンバーの場合のみ）。/ban / /hackban 用:
-/// 退出者・未参加者は役職を持たないため対象外として通す。
-async fn check_hierarchy_if_member(
-    ctx: Context<'_>,
-    guild_id: GuildId,
-    target_id: serenity::UserId,
-) -> Result<bool, Error> {
-    match crate::roles::check_target_hierarchy_if_member(ctx, guild_id, target_id).await {
-        Ok(()) => Ok(true),
-        Err(message) => {
-            ctx.send(
-                poise::CreateReply::default()
-                    .content(message)
-                    .ephemeral(true),
-            )
-            .await?;
-            Ok(false)
-        }
-    }
-}
-
 /// 警告する（ポイントが貯まると自動処分）
 #[poise::command(slash_command, guild_only)]
 pub async fn warn(
@@ -255,6 +234,9 @@ pub async fn untimeout(
     let Some((guild_id, settings)) = enabled_settings(ctx).await? else {
         return Ok(());
     };
+    if !check_hierarchy(ctx, guild_id, user.user.id).await? {
+        return Ok(());
+    }
     let http = &ctx.serenity_context().http;
     action::untimeout_member(http, guild_id, user.user.id).await?;
     let case = action::record_case(
@@ -333,8 +315,8 @@ pub async fn ban(
     let Some((guild_id, settings)) = enabled_settings(ctx).await? else {
         return Ok(());
     };
-    // 階層チェックはメンバーの場合のみ（退出したユーザーの BAN もできるように）
-    if !check_hierarchy_if_member(ctx, guild_id, user.id).await? {
+    // 階層チェック（退出者などメンバーでない相手は roles 側で比較を飛ばす）
+    if !check_hierarchy(ctx, guild_id, user.id).await? {
         return Ok(());
     }
     let http = &ctx.serenity_context().http;
@@ -433,7 +415,7 @@ pub async fn hackban(
     };
     // ID 指定でも、対象が現メンバーなら階層チェックを行う
     // （下位のモデレーターが上位者を ID 指定で BAN できてしまうため）
-    if !check_hierarchy_if_member(ctx, guild_id, UserId::new(user_id)).await? {
+    if !check_hierarchy(ctx, guild_id, UserId::new(user_id)).await? {
         return Ok(());
     }
     let http = &ctx.serenity_context().http;

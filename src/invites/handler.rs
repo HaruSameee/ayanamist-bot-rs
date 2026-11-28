@@ -87,9 +87,18 @@ pub async fn apply_ranks(
         return Ok(());
     }
     let member = guild_id.member(ctx, UserId::new(user_id)).await?;
+    // 付与直前の再検証: 修正前に保存された行や権限変更後のロールを弾く
+    let candidates: Vec<RoleId> = ranks
+        .iter()
+        .map(|(id, _)| RoleId::new(*id as u64))
+        .collect();
+    let grantable = crate::roles::filter_grantable_roles(ctx, guild_id, &candidates).await;
     for (role_id, threshold) in ranks {
         let role_id = RoleId::new(role_id as u64);
-        if counts.valid >= threshold && !member.roles.contains(&role_id) {
+        if counts.valid >= threshold
+            && grantable.contains(&role_id)
+            && !member.roles.contains(&role_id)
+        {
             member.add_role(ctx, role_id).await?;
             tracing::info!(
                 "招待ランク: user {user_id} にロール {role_id} を付与（valid {}）",

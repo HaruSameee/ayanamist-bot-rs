@@ -141,6 +141,17 @@ pub async fn home(State(state): State<WebState>, headers: HeaderMap) -> Response
     let Some(user) = auth::current_user(&state, &headers) else {
         return auth::login_page();
     };
+    // セッションが残っていても、スタッフでなくなったユーザーは閲覧できない
+    if auth::access_level(&state, user.uid).await == auth::AccessLevel::None {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            Html(web::plain_page(
+                "権限がありません",
+                "<p>このギルドのスタッフ権限がないため、Dashboard を利用できません。</p>",
+            )),
+        )
+            .into_response();
+    }
     let guild = state.guild_id() as i64;
     let cases = db::count_mod_cases(&state.db, guild).await.unwrap_or(0);
     let xp_users = db::count_xp_users(&state.db, guild).await.unwrap_or(0);
@@ -164,7 +175,8 @@ pub async fn home(State(state): State<WebState>, headers: HeaderMap) -> Response
 
 /// GET /settings — モジュール一覧。
 pub async fn settings_index(State(state): State<WebState>, headers: HeaderMap) -> Response {
-    let user = match auth::require_user(&state, &headers) {
+    // 閲覧もセッション任せにせず、その時点のスタッフ権限を実地で確認する
+    let user = match auth::require_staff_live(&state, &headers).await {
         Ok(user) => user,
         Err(resp) => return resp,
     };
@@ -199,7 +211,8 @@ pub async fn settings_edit(
     Path(module): Path<String>,
     Query(query): Query<EditQuery>,
 ) -> Response {
-    let user = match auth::require_user(&state, &headers) {
+    // 閲覧もセッション任せにせず、その時点のスタッフ権限を実地で確認する
+    let user = match auth::require_staff_live(&state, &headers).await {
         Ok(user) => user,
         Err(resp) => return resp,
     };
@@ -270,8 +283,13 @@ pub async fn settings_save(
     Path(module): Path<String>,
     Form(form): Form<SaveForm>,
 ) -> Response {
-    // 設定の書き換えはオーナー / ADMINISTRATOR のみ（その時点の権限で判定）
-    let user = match auth::require_admin(&state, &headers).await {
+    // 設定の書き換えはオーナー / ADMINISTRATOR のみ（その時点の権限で判定）。
+    // security モジュールだけはオーナー限定（乗っ取られた管理者対策）。
+    let user = match if module == "security" {
+        auth::require_owner(&state, &headers).await
+    } else {
+        auth::require_admin(&state, &headers).await
+    } {
         Ok(user) => user,
         Err(resp) => return resp,
     };
@@ -328,9 +346,13 @@ pub async fn settings_toggle(
     Path(module): Path<String>,
     Form(form): Form<CsrfForm>,
 ) -> Response {
-    let user = match auth::require_admin(&state, &headers).await {
+    let user = match if module == "security" {
+        auth::require_owner(&state, &headers).await
+    } else {
+        auth::require_admin(&state, &headers).await
+    } {
         Ok(user) => user,
-        Err(_) => return Redirect::to("/auth/login").into_response(),
+        Err(resp) => return resp,
     };
     if !auth::csrf_valid(&state, &user, &form.csrf) {
         tracing::warn!("settings_toggle: CSRF トークン不一致");
@@ -364,7 +386,8 @@ pub async fn cases(
     headers: HeaderMap,
     Query(query): Query<CasesQuery>,
 ) -> Response {
-    let user = match auth::require_user(&state, &headers) {
+    // 閲覧もセッション任せにせず、その時点のスタッフ権限を実地で確認する
+    let user = match auth::require_staff_live(&state, &headers).await {
         Ok(user) => user,
         Err(resp) => return resp,
     };
@@ -419,7 +442,8 @@ pub async fn case_detail(
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> Response {
-    let user = match auth::require_user(&state, &headers) {
+    // 閲覧もセッション任せにせず、その時点のスタッフ権限を実地で確認する
+    let user = match auth::require_staff_live(&state, &headers).await {
         Ok(user) => user,
         Err(resp) => return resp,
     };
@@ -536,7 +560,8 @@ pub async fn levels_page(
     headers: HeaderMap,
     Query(query): Query<PageQuery>,
 ) -> Response {
-    let user = match auth::require_user(&state, &headers) {
+    // 閲覧もセッション任せにせず、その時点のスタッフ権限を実地で確認する
+    let user = match auth::require_staff_live(&state, &headers).await {
         Ok(user) => user,
         Err(resp) => return resp,
     };
@@ -571,7 +596,8 @@ pub async fn invites_page(
     headers: HeaderMap,
     Query(query): Query<PageQuery>,
 ) -> Response {
-    let user = match auth::require_user(&state, &headers) {
+    // 閲覧もセッション任せにせず、その時点のスタッフ権限を実地で確認する
+    let user = match auth::require_staff_live(&state, &headers).await {
         Ok(user) => user,
         Err(resp) => return resp,
     };
@@ -607,7 +633,8 @@ pub async fn invites_page(
 
 /// GET /quarantine — 隔離中一覧。
 pub async fn quarantine_page(State(state): State<WebState>, headers: HeaderMap) -> Response {
-    let user = match auth::require_user(&state, &headers) {
+    // 閲覧もセッション任せにせず、その時点のスタッフ権限を実地で確認する
+    let user = match auth::require_staff_live(&state, &headers).await {
         Ok(user) => user,
         Err(resp) => return resp,
     };

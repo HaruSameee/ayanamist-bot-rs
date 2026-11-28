@@ -29,13 +29,17 @@ fn count_emoji(content: &str) -> usize {
 fn link_domains(content: &str) -> Vec<String> {
     let mut domains = Vec::new();
     for part in content.split_whitespace() {
-        // <https://...> のような埋め込み抑制表記でも検出できるよう、
-        // 先行する括弧・引用符を取り除いてからスキームを見る。
-        let part = part.trim_start_matches(['<', '(', '[', '{', '"', '\'', '`']);
+        // [表示文字](https://...) のようなマスクドリンクでも拾えるよう、
+        // トークンの先頭だけでなく途中にあるスキームも探す。
+        let lower = part.to_ascii_lowercase();
         for scheme in ["https://", "http://"] {
-            if let Some(rest) = part.strip_prefix(scheme) {
-                let domain = rest
-                    .split(['/', '?', '#', '"', '\'', '<', '>'])
+            let mut rest = lower.as_str();
+            while let Some(pos) = rest.find(scheme) {
+                let after = &rest[pos + scheme.len()..];
+                let domain = after
+                    .split([
+                        '/', '?', '#', '"', '\'', '<', '>', '(', ')', '[', ']', '|', '`',
+                    ])
                     .next()
                     .unwrap_or("")
                     .split('@')
@@ -43,11 +47,11 @@ fn link_domains(content: &str) -> Vec<String> {
                     .unwrap_or("")
                     .split(':')
                     .next()
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
+                    .unwrap_or("");
                 if !domain.is_empty() {
-                    domains.push(domain);
+                    domains.push(domain.to_string());
                 }
+                rest = after;
             }
         }
     }
@@ -247,6 +251,23 @@ mod tests {
             link_blacklist: vec!["evil.example".to_string()],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn masked_and_wrapped_links_are_detected() {
+        assert_eq!(
+            link_domains("[click](https://evil.example/x)"),
+            vec!["evil.example".to_string()]
+        );
+        assert_eq!(
+            link_domains("<https://evil.example>"),
+            vec!["evil.example".to_string()]
+        );
+        assert_eq!(
+            link_domains("see https://sub.evil.example:8443/a?b=c"),
+            vec!["sub.evil.example".to_string()]
+        );
+        assert!(link_domains("リンクなし").is_empty());
     }
 
     #[test]
