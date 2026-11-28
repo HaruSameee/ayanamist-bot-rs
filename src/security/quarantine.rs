@@ -4,6 +4,22 @@ use crate::{Data, Error};
 use poise::serenity_prelude as serenity;
 use serenity::{EditMember, GuildId, Member, RoleId, UserId};
 
+/// Discord が自動管理するロール（連携ロール・ブースター等）の ID 集合。
+/// これらは手動で付け外しできないため、保存・復元・Hold 判定から除外する。
+fn managed_role_ids(ctx: &serenity::Context, guild_id: GuildId) -> std::collections::HashSet<u64> {
+    ctx.cache
+        .guild(guild_id)
+        .map(|guild| {
+            guild
+                .roles
+                .values()
+                .filter(|role| role.managed)
+                .map(|role| role.id.get())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// メンバーを隔離する: 現在のロールを保存し、隔離ロールだけに付け替える。
 pub async fn quarantine_member(
     ctx: &serenity::Context,
@@ -27,10 +43,12 @@ pub async fn quarantine_member(
         .await?
         .is_none()
     {
+        let managed = managed_role_ids(ctx, guild_id);
         let saved: Vec<i64> = member
             .roles
             .iter()
             .map(|role| role.get() as i64)
+            .filter(|id| !managed.contains(&(*id as u64)))
             .collect();
         db::insert_quarantine(
             &data.db,
@@ -46,10 +64,7 @@ pub async fn quarantine_member(
 
     let mut member = member.clone();
     member
-        .edit(
-            ctx,
-            EditMember::new().roles(vec![RoleId::new(role_id)]),
-        )
+        .edit(ctx, EditMember::new().roles(vec![RoleId::new(role_id)]))
         .await?;
     tracing::info!(
         "隔離: user {} を隔離しました（実行者 {}）",
@@ -66,18 +81,31 @@ pub async fn release_member(
     guild_id: GuildId,
     user_id: UserId,
 ) -> Result<bool, Error> {
-    let Some(saved) = db::get_quarantine(&data.db, guild_id.get() as i64, user_id.get() as i64)
-        .await?
+    let Some(saved) =
+        db::get_quarantine(&data.db, guild_id.get() as i64, user_id.get() as i64).await?
     else {
         return Ok(false);
     };
+    // 先に DB の記録を消す。ロール復元を先にすると、その間に Quarantine Hold が
+    // 「まだ隔離中」と判断して付け直してしまう競合がある。Hold は DB 記録を
+    // 正とするため、記録を消せば以降は付け直されない。
+    db::delete_quarantine(&data.db, guild_id.get() as i64, user_id.get() as i64).await?;
+    let managed = managed_role_ids(ctx, guild_id);
     let mut member = guild_id.member(ctx, user_id).await?;
     let roles: Vec<RoleId> = saved
         .iter()
-        .map(|id| RoleId::new(*id as u64))
+        .map(|id| *id as u64)
+        .filter(|id| !managed.contains(id))
+        .map(RoleId::new)
         .collect();
-    member.edit(ctx, EditMember::new().roles(roles)).await?;
-    db::delete_quarantine(&data.db, guild_id.get() as i64, user_id.get() as i64).await?;
+    if let Err(e) = member.edit(ctx, EditMember::new().roles(roles)).await {
+        // 記録は消えているので Hold との競合は起きない。復元失敗は手動対応のため残す。
+        tracing::error!(
+            "隔離解除: user {} のロール復元に失敗しました（保存ロール: {saved:?}）: {e}",
+            user_id.get()
+        );
+        return Err(e.into());
+    }
     tracing::info!("隔離解除: user {} のロールを復元しました", user_id.get());
     Ok(true)
 }
@@ -115,7 +143,15 @@ pub async fn enforce_hold(
         return Ok(false);
     }
     let quarantine_role = RoleId::new(role_id);
-    let clean = current_roles.len() == 1 && current_roles[0] == quarantine_role;
+    // 管理ロール（連携・ブースター等）は外せないので、判定から除外する。
+    // 除外しないと clean にならず、Hold が付け直しを繰り返してしまう。
+    let managed = managed_role_ids(ctx, guild_id);
+    let effective: Vec<RoleId> = current_roles
+        .iter()
+        .copied()
+        .filter(|role| !managed.contains(&role.get()))
+        .collect();
+    let clean = effective.len() == 1 && effective[0] == quarantine_role;
     if clean {
         return Ok(false);
     }

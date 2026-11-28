@@ -4,7 +4,6 @@ pub mod handler;
 use crate::db::InviteCounts;
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// guild_settings 上のモジュール名。
@@ -56,9 +55,21 @@ pub struct CachedInvite {
 }
 
 /// 招待コード一覧のメモリキャッシュ。参加時の差分照合に使う。
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct InviteCache {
     inner: Arc<DashMap<String, CachedInvite>>,
+    /// 参加帰属の直列化用。同時参加で招待一覧の差分を取り違えないため、
+    /// handle_member_add の帰属処理をこのロックで直列化する。
+    pub join_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Default for InviteCache {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(DashMap::new()),
+            join_lock: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
 }
 
 impl InviteCache {
@@ -74,13 +85,6 @@ impl InviteCache {
         self.inner.remove(code);
     }
 
-    pub fn snapshot(&self) -> HashMap<String, CachedInvite> {
-        self.inner
-            .iter()
-            .map(|entry| (entry.key().clone(), *entry.value()))
-            .collect()
-    }
-
     pub fn replace_all(&self, entries: impl IntoIterator<Item = (String, CachedInvite)>) {
         self.inner.clear();
         for (code, invite) in entries {
@@ -90,17 +94,18 @@ impl InviteCache {
 
     /// 最新の招待一覧とキャッシュを比べ、使われた招待を推定する。
     /// uses が増えたものが候補で、増分が最大のものを返す。候補がなければ None。
-    pub fn detect_used(
-        &self,
-        fresh: &[(String, CachedInvite)],
-    ) -> Option<(String, CachedInvite)> {
+    pub fn detect_used(&self, fresh: &[(String, CachedInvite)]) -> Option<(String, CachedInvite)> {
         let mut best: Option<(String, CachedInvite, i64)> = None;
         for (code, invite) in fresh {
             let delta = match self.get(code) {
                 Some(cached) => invite.uses - cached.uses,
                 None => invite.uses,
             };
-            if delta > 0 && best.as_ref().is_none_or(|(_, _, best_delta)| delta > *best_delta) {
+            if delta > 0
+                && best
+                    .as_ref()
+                    .is_none_or(|(_, _, best_delta)| delta > *best_delta)
+            {
                 best = Some((code.clone(), *invite, delta));
             }
         }
@@ -156,12 +161,9 @@ pub fn log_vars(
         ("memberName", member_name.to_string()),
         ("memberMention", format!("<@{member_id}>")),
         ("memberId", member_id.to_string()),
+        ("inviterName", inviter_name.unwrap_or("不明").to_string()),
         (
-            "inviterName".into(),
-            inviter_name.unwrap_or("不明").to_string(),
-        ),
-        (
-            "inviterMention".into(),
+            "inviterMention",
             inviter_id.map_or_else(|| "不明".to_string(), |id| format!("<@{id}>")),
         ),
         ("inviteCode", code.unwrap_or("不明").to_string()),
@@ -171,10 +173,7 @@ pub fn log_vars(
         ("inviteLeaveCount", counts.leaves.to_string()),
         ("inviteTotalCount", counts.total().to_string()),
         ("guildMemberCount", member_count.to_string()),
-        (
-            "memberCreatedDate".into(),
-            format!("<t:{account_created_at}:F>"),
-        ),
+        ("memberCreatedDate", format!("<t:{account_created_at}:F>")),
     ]
 }
 

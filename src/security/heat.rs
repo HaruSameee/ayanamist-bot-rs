@@ -2,7 +2,7 @@ use crate::db;
 use crate::security::{self, HeatSettings, ModAction};
 use crate::{Data, Error};
 use poise::serenity_prelude as serenity;
-use serenity::{GuildId, Message};
+use serenity::Message;
 
 /// メッセージ評価の結果。
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +29,9 @@ fn count_emoji(content: &str) -> usize {
 fn link_domains(content: &str) -> Vec<String> {
     let mut domains = Vec::new();
     for part in content.split_whitespace() {
+        // <https://...> のような埋め込み抑制表記でも検出できるよう、
+        // 先行する括弧・引用符を取り除いてからスキームを見る。
+        let part = part.trim_start_matches(['<', '(', '[', '{', '"', '\'', '`']);
         for scheme in ["https://", "http://"] {
             if let Some(rest) = part.strip_prefix(scheme) {
                 let domain = rest
@@ -82,10 +85,10 @@ pub fn assess(
 
     let domains = link_domains(content);
     let blacklist_hit = domains.iter().any(|domain| {
-        settings
-            .link_blacklist
-            .iter()
-            .any(|blocked| domain == blocked || domain.ends_with(&format!(".{blocked}")))
+        settings.link_blacklist.iter().any(|blocked| {
+            let blocked = blocked.to_ascii_lowercase();
+            domain == &blocked || domain.ends_with(&format!(".{blocked}"))
+        })
     });
     if !domains.is_empty() && !blacklist_hit {
         push(settings.link_heat, "リンク");
@@ -138,15 +141,10 @@ pub async fn handle_message(
     if security::is_owner(ctx, guild_id, msg.author.id) {
         return Ok(());
     }
-    if let Some(member) = &msg.member {
-        let staff = data.config.guild.staff_role_id.get();
-        if member
-            .roles
-            .iter()
-            .any(|role| role.get() == staff || settings.exempt_role_ids.contains(&role.get()))
-        {
-            return Ok(());
-        }
+    if let Some(member) = &msg.member
+        && security::is_exempt(data, &settings, &member.roles)
+    {
+        return Ok(());
     }
 
     let hs = &settings.heat;
@@ -244,10 +242,11 @@ mod tests {
     use super::*;
 
     fn settings() -> HeatSettings {
-        let mut s = HeatSettings::default();
-        s.word_blacklist = vec!["badword".to_string()];
-        s.link_blacklist = vec!["evil.example".to_string()];
-        s
+        HeatSettings {
+            word_blacklist: vec!["badword".to_string()],
+            link_blacklist: vec!["evil.example".to_string()],
+            ..Default::default()
+        }
     }
 
     #[test]

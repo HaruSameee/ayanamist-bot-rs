@@ -227,6 +227,12 @@ pub struct AntiNukeSettings {
     pub webhook_create: RateLimit,
     /// 上限超過時の処分（Wick と同じく隔離が基本）。
     pub action: ModAction,
+    /// Anti-Nuke の対象外にするユーザー（オーナーが明示的に指定した信頼リスト）。
+    /// スタッフロールは対象外にしない: 乗っ取られたスタッフが最もありがちな
+    /// 攻撃経路であり、免除すると検知そのものが無力化するため。
+    pub trusted_user_ids: Vec<u64>,
+    /// Anti-Nuke の対象外にするロール（信頼リスト）。
+    pub trusted_role_ids: Vec<u64>,
 }
 
 impl Default for AntiNukeSettings {
@@ -241,6 +247,8 @@ impl Default for AntiNukeSettings {
             role_delete: RateLimit::new(3, 10),
             webhook_create: RateLimit::new(2, 6),
             action: ModAction::Quarantine,
+            trusted_user_ids: Vec::new(),
+            trusted_role_ids: Vec::new(),
         }
     }
 }
@@ -309,13 +317,28 @@ pub fn log_channel_id(data: &Data) -> Option<u64> {
     moderation.log_channel_id
 }
 
-/// メンバーが処分対象外か（スタッフロール・免除ロールを持つか）。
+/// メンバーが AutoMod 等の対象外か（スタッフロール・免除ロールを持つか）。
 /// ギルドオーナーの判定は is_owner で別に行う。
-pub fn is_exempt(data: &Data, settings: &SecuritySettings, member: &Member) -> bool {
+/// 注意: Anti-Nuke では使わない（そちらは is_nuke_trusted の信頼リストのみ）。
+pub fn is_exempt(data: &Data, settings: &SecuritySettings, roles: &[serenity::RoleId]) -> bool {
     let staff_role = data.config.guild.staff_role_id.get();
-    member.roles.iter().any(|role| {
-        role.get() == staff_role || settings.exempt_role_ids.contains(&role.get())
-    })
+    roles
+        .iter()
+        .any(|role| role.get() == staff_role || settings.exempt_role_ids.contains(&role.get()))
+}
+
+/// Anti-Nuke の信頼リストに入っているか。
+/// オーナーが Dashboard で明示的に指定したユーザー・ロールだけが対象で、
+/// スタッフロールはここに含めない（is_exempt とは別扱い）。
+pub fn is_nuke_trusted(settings: &SecuritySettings, member: &Member) -> bool {
+    settings
+        .anti_nuke
+        .trusted_user_ids
+        .contains(&member.user.id.get())
+        || member
+            .roles
+            .iter()
+            .any(|role| settings.anti_nuke.trusted_role_ids.contains(&role.get()))
 }
 
 /// ユーザーがギルドオーナーかどうか。

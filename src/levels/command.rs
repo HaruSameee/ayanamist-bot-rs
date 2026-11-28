@@ -22,7 +22,10 @@ pub async fn rank(
         .field("順位", format!("#{position}"), true)
         .field(
             "次のレベルまで",
-            format!("あと {} XP（現在レベル内 {into} / {needed}）", needed - into),
+            format!(
+                "あと {} XP（現在レベル内 {into} / {needed}）",
+                needed - into
+            ),
             false,
         );
     ctx.send(poise::CreateReply::default().embed(embed)).await?;
@@ -83,8 +86,14 @@ pub async fn addxp(
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
     let data = ctx.data();
-    let total = db::add_user_xp(&data.db, guild_id.get() as i64, user.id.get() as i64, amount, None)
-        .await?;
+    let total = db::add_user_xp(
+        &data.db,
+        guild_id.get() as i64,
+        user.id.get() as i64,
+        amount,
+        None,
+    )
+    .await?;
     let total = if total < 0 {
         db::set_user_xp(&data.db, guild_id.get() as i64, user.id.get() as i64, 0).await?;
         0
@@ -176,6 +185,15 @@ pub async fn levelroleadd(
     #[description = "必要なレベル"] level: i64,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    if let Err(message) = crate::roles::check_reward_role(ctx, guild_id, &role).await {
+        ctx.send(
+            poise::CreateReply::default()
+                .content(message)
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    }
     db::upsert_level_role(
         &ctx.data().db,
         guild_id.get() as i64,
@@ -221,8 +239,7 @@ pub async fn levelrefresh(
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
     let data = ctx.data();
-    let state = db::get_user_xp(&data.db, guild_id.get() as i64, user.user.id.get() as i64)
-        .await?;
+    let state = db::get_user_xp(&data.db, guild_id.get() as i64, user.user.id.get() as i64).await?;
     handler::apply_level_roles(
         ctx.serenity_context(),
         data,
@@ -231,7 +248,10 @@ pub async fn levelrefresh(
         levels::level_from_xp(state.xp),
     )
     .await?;
-    ctx.say(format!("<@{}> のレベルロールを再評価しました", user.user.id.get()))
-        .await?;
+    ctx.say(format!(
+        "<@{}> のレベルロールを再評価しました",
+        user.user.id.get()
+    ))
+    .await?;
     Ok(())
 }

@@ -96,8 +96,7 @@ pub async fn info(
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
     let target = user.as_ref().unwrap_or_else(|| ctx.author());
     let data = ctx.data();
-    let counts = db::invite_counts(&data.db, guild_id.get() as i64, target.id.get() as i64)
-        .await?;
+    let counts = db::invite_counts(&data.db, guild_id.get() as i64, target.id.get() as i64).await?;
 
     let mut embed = counts_embed(target.id.get(), &counts);
 
@@ -118,8 +117,9 @@ pub async fn info(
         );
     }
 
-    let members = db::list_invited_members(&data.db, guild_id.get() as i64, target.id.get() as i64, 10)
-        .await?;
+    let members =
+        db::list_invited_members(&data.db, guild_id.get() as i64, target.id.get() as i64, 10)
+            .await?;
     if !members.is_empty() {
         let body = members
             .iter()
@@ -161,8 +161,8 @@ pub async fn addinvites(
         db::now_unix(),
     )
     .await?;
-    let counts = db::invite_counts(&ctx.data().db, guild_id.get() as i64, user.id.get() as i64)
-        .await?;
+    let counts =
+        db::invite_counts(&ctx.data().db, guild_id.get() as i64, user.id.get() as i64).await?;
     ctx.say(format!(
         "<@{}> にボーナス招待 {:+} 件（合計 {} 件）",
         user.id.get(),
@@ -192,8 +192,8 @@ pub async fn removeinvites(
         db::now_unix(),
     )
     .await?;
-    let counts = db::invite_counts(&ctx.data().db, guild_id.get() as i64, user.id.get() as i64)
-        .await?;
+    let counts =
+        db::invite_counts(&ctx.data().db, guild_id.get() as i64, user.id.get() as i64).await?;
     ctx.say(format!(
         "<@{}> からボーナス招待 {} 件を剥奪（合計 {} 件）",
         user.id.get(),
@@ -217,8 +217,10 @@ pub async fn resetinvites(
         user.as_ref().map(|u| u.id.get() as i64),
     )
     .await?;
-    ctx.say(format!("招待カウントをリセットしました（{deleted} 件の記録を削除）"))
-        .await?;
+    ctx.say(format!(
+        "招待カウントをリセットしました（{deleted} 件の記録を削除）"
+    ))
+    .await?;
     Ok(())
 }
 
@@ -256,6 +258,15 @@ pub async fn rankadd(
     #[description = "必要な valid 招待数"] threshold: i64,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    if let Err(message) = crate::roles::check_reward_role(ctx, guild_id, &role).await {
+        ctx.send(
+            poise::CreateReply::default()
+                .content(message)
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    }
     db::upsert_invite_rank(
         &ctx.data().db,
         guild_id.get() as i64,
@@ -263,8 +274,12 @@ pub async fn rankadd(
         threshold.max(1),
     )
     .await?;
-    ctx.say(format!("招待ランクを設定しました: valid {} 件 → <@&{}>", threshold.max(1), role.id.get()))
-        .await?;
+    ctx.say(format!(
+        "招待ランクを設定しました: valid {} 件 → <@&{}>",
+        threshold.max(1),
+        role.id.get()
+    ))
+    .await?;
     Ok(())
 }
 
@@ -306,9 +321,17 @@ pub async fn rankrefresh(
         .await?;
         return Ok(());
     }
-    handler::apply_ranks(ctx.serenity_context(), ctx.data(), guild_id, user.user.id.get())
-        .await?;
-    ctx.say(format!("<@{}> の招待ランクを再評価しました", user.user.id.get()))
-        .await?;
+    handler::apply_ranks(
+        ctx.serenity_context(),
+        ctx.data(),
+        guild_id,
+        user.user.id.get(),
+    )
+    .await?;
+    ctx.say(format!(
+        "<@{}> の招待ランクを再評価しました",
+        user.user.id.get()
+    ))
+    .await?;
     Ok(())
 }
