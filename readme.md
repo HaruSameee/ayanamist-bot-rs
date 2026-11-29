@@ -27,6 +27,17 @@ cargo run
 
 Dashboard は config.toml の `dashboard.enabled = true` か `DISCORD_CLIENT_ID` の設定がある場合に、`DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `DASHBOARD_PUBLIC_URL` の3つが揃うと有効になる。ログインはスタッフ以上、設定の書き換えはサーバーオーナーまたは ADMINISTRATOR 権限を持つメンバーだけが行える。
 
+### 音楽機能の実行時依存
+
+音楽機能（YouTube 再生）を使う場合、bot の実行環境に以下が必要。
+
+| 依存 | 用途 |
+| --- | --- |
+| `yt-dlp` | YouTube の URL 解決・検索（PATH の通った場所に置く） |
+| `libopus` | 音声の Opus エンコード（songbird が利用） |
+
+添付ファイルの再生と長さ判定は symphonia で行うため `ffmpeg` は不要。
+
 ## TODO
 - ~~poise Command と CreateCommand の二重定義解消~~
 - pokemonの実装

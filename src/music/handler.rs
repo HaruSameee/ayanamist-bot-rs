@@ -9,10 +9,6 @@ pub async fn handle_voice_state_update(
     data: &Data,
     new: &serenity::VoiceState,
 ) -> Result<(), Error> {
-    let settings = crate::music::settings(data);
-    if !settings.enabled || !settings.auto_leave_when_empty {
-        return Ok(());
-    }
     let Some(guild_id) = new.guild_id else {
         return Ok(());
     };
@@ -22,6 +18,19 @@ pub async fn handle_voice_state_update(
     let Some(manager) = songbird::get(ctx).await else {
         return Ok(());
     };
+    // bot 自身が VC から切断された（蹴られた等）ら、残っている Call と
+    // キュー情報を掃除する。残すと「接続中」のまま操作を受け付けてしまう。
+    if new.user_id == ctx.cache.current_user().id && new.channel_id.is_none() {
+        if manager.get(guild_id).is_some() {
+            let _ = manager.remove(guild_id).await;
+            data.music_state.clear_guild(guild_id.get());
+        }
+        return Ok(());
+    }
+    let settings = crate::music::settings(data);
+    if !settings.enabled || !settings.auto_leave_when_empty {
+        return Ok(());
+    }
     if manager.get(guild_id).is_none() {
         return Ok(());
     }
