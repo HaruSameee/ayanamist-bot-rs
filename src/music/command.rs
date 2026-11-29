@@ -6,7 +6,7 @@ use crate::music::{self, MusicSettings, QueryKind, TrackInfo};
 use crate::{Context, Error};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, GuildId};
-use songbird::input::{HttpRequest, Input, YoutubeDl};
+use songbird::input::{HlsRequest, HttpRequest, Input};
 use songbird::tracks::LoopState;
 use std::sync::Arc;
 
@@ -123,7 +123,20 @@ async fn ensure_joined(
         return Ok(None);
     };
     match manager.join(guild_id, channel_id).await {
-        Ok(call) => Ok(Some(call)),
+        Ok(call) => {
+            // 新規に接続したときは、実行したテキストチャンネルへ知らせる
+            let message = serenity::CreateMessage::new()
+                .content(format!("🔊 <#{channel_id}> に接続しました"))
+                .allowed_mentions(serenity::CreateAllowedMentions::new());
+            if let Err(e) = ctx
+                .channel_id()
+                .send_message(ctx.serenity_context().http.clone(), message)
+                .await
+            {
+                tracing::warn!("参加メッセージの送信に失敗: {e}");
+            }
+            Ok(Some(call))
+        }
         Err(e) => {
             tracing::error!("VC への接続に失敗: {e}");
             ctx.send(
@@ -250,6 +263,10 @@ pub async fn play(
     }
     // 接続や yt-dlp の解決に時間がかかるため、早めに defer する
     ctx.defer().await?;
+    // 上限チェックからキュー投入までを直列化する。同時に /play を押されても
+    // チェックと投入の間に割り込めないようにし、上限のすり抜けを防ぐ
+    let play_lock = ctx.data().music_state.play_lock(guild_id.get());
+    let _play_guard = play_lock.lock().await;
     let Some(call) = ensure_joined(ctx, guild_id).await? else {
         return Ok(());
     };
@@ -293,7 +310,9 @@ pub async fn play(
     let http = ctx.data().http_client.clone();
     let mut fallback_title = "不明なタイトル".to_string();
     let mut probed_duration: Option<std::time::Duration> = None;
-    let mut input: Input = match (&query, &file) {
+    let mut resolved_duration: Option<std::time::Duration> = None;
+    let mut resolved_title: Option<String> = None;
+    let input: Input = match (&query, &file) {
         (_, Some(attachment)) => {
             fallback_title = attachment.filename.clone();
             // HttpRequest はメタデータを返さないため、長さ制限は
@@ -334,34 +353,45 @@ pub async fn play(
             }
             HttpRequest::new(http, attachment.url.clone()).into()
         }
-        (Some(query), None) => match music::classify_query(query) {
-            QueryKind::Url => YoutubeDl::new(http, query.trim().to_string()).into(),
-            QueryKind::Search => {
-                fallback_title = query.clone();
-                YoutubeDl::new_search(http, query.trim().to_string()).into()
+        (Some(query), None) => {
+            // yt-dlp は自前で起動して1回だけ解決する（タイムアウト時は
+            // プロセスごと止まる。再生開始時に2回目の解決は走らない）
+            let query_arg = match music::classify_query(query) {
+                QueryKind::Url => query.trim().to_string(),
+                QueryKind::Search => {
+                    fallback_title = query.clone();
+                    format!("ytsearch1:{}", query.trim())
+                }
+            };
+            let Some(resolved) = music::resolve_youtube(&query_arg).await else {
+                ctx.send(crate::no_ping_reply(
+                    "音源を解決できませんでした。URL を確認するか、別の検索ワードで試してください。"
+                        .to_string(),
+                ))
+                .await?;
+                return Ok(());
+            };
+            resolved_duration = resolved.duration;
+            resolved_title = resolved.title;
+            let mut headers = reqwest::header::HeaderMap::new();
+            for (name, value) in &resolved.http_headers {
+                if let (Ok(name), Ok(value)) = (
+                    reqwest::header::HeaderName::from_bytes(name.as_bytes()),
+                    reqwest::header::HeaderValue::from_str(value),
+                ) {
+                    headers.insert(name, value);
+                }
             }
-        },
+            if resolved.is_hls {
+                HlsRequest::new_with_headers(http, resolved.stream_url, headers).into()
+            } else {
+                HttpRequest::new_with_headers(http, resolved.stream_url, headers).into()
+            }
+        }
         (None, None) => unreachable!(),
     };
 
-    let metadata = if file.is_some() {
-        None
-    } else {
-        match tokio::time::timeout(music::RESOLVE_TIMEOUT, input.aux_metadata()).await {
-            Ok(result) => result.ok(),
-            Err(_) => None,
-        }
-    };
-    if file.is_none() && metadata.is_none() {
-        // YouTube の解決に失敗した URL / 検索は、キューに入れても再生できない
-        ctx.send(crate::no_ping_reply(
-            "音源を解決できませんでした。URL を確認するか、別の検索ワードで試してください。"
-                .to_string(),
-        ))
-        .await?;
-        return Ok(());
-    }
-    let duration = probed_duration.or_else(|| metadata.as_ref().and_then(|meta| meta.duration));
+    let duration = probed_duration.or(resolved_duration);
     if file.is_none() {
         // 長さが取れない YouTube 動画はライブ配信とみなして弾く
         match duration {
@@ -382,9 +412,7 @@ pub async fn play(
             _ => {}
         }
     }
-    let title = metadata
-        .as_ref()
-        .and_then(|meta| meta.track.clone().or_else(|| meta.title.clone()))
+    let title = resolved_title
         .filter(|title| !title.trim().is_empty())
         .unwrap_or(fallback_title);
 

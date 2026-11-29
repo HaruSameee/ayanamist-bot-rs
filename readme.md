@@ -33,7 +33,8 @@ Dashboard は config.toml の `dashboard.enabled = true` か `DISCORD_CLIENT_ID`
 
 | 依存 | 用途 |
 | --- | --- |
-| `yt-dlp` | YouTube の URL 解決・検索（PATH の通った場所に置く） |
+| `yt-dlp` | YouTube の URL 解決・検索（PATH の通った場所に置く。bot がタイムアウト付きで直接起動する） |
+| `deno` | yt-dlp が YouTube の JavaScript チャレンジ解決に使う。無いと format が欠けて再生できないことがある |
 | `libopus` | 音声の Opus エンコード（songbird が利用） |
 
 添付ファイルの再生と長さ判定は symphonia で行うため `ffmpeg` は不要。

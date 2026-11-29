@@ -22,8 +22,93 @@ pub const MAX_QUEUE_LEN: usize = 50;
 pub const MAX_PER_USER: usize = 10;
 /// YouTube 動画の長さ上限（ライブ配信や長時間動画を弾く）。
 pub const MAX_YOUTUBE_DURATION: Duration = Duration::from_secs(2 * 60 * 60);
-/// yt-dlp のメタデータ解決タイムアウト。
+/// yt-dlp の解決タイムアウト。この時間を超えたらプロセスごと止める。
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// yt-dlp で事前解決した YouTube 音源。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedSource {
+    /// 再生用 URL（期限付き。キュー待ちが数時間を超えると失効しうる）。
+    pub stream_url: String,
+    pub http_headers: Vec<(String, String)>,
+    pub title: Option<String>,
+    pub duration: Option<Duration>,
+    /// HLS（m3u8）形式か。ライブ配信は長さが取れないため、通常ここへは来ない。
+    pub is_hls: bool,
+}
+
+/// yt-dlp の `-j` 出力（先頭の JSON 行）を解釈する。
+/// songbird 内蔵の YoutubeDl と同じ引数・フィールドを使う。
+pub fn parse_ytdl_output(stdout: &[u8]) -> Option<ResolvedSource> {
+    let line = stdout.split(|&b| b == b'\n').find(|l| !l.is_empty())?;
+    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+    let stream_url = value.get("url")?.as_str()?.to_string();
+    let duration = value
+        .get("duration")
+        .and_then(serde_json::Value::as_f64)
+        .map(Duration::from_secs_f64);
+    let title = value
+        .get("title")
+        .and_then(|t| t.as_str())
+        .map(str::to_string);
+    let http_headers = value
+        .get("http_headers")
+        .and_then(|h| h.as_object())
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let is_hls = value.get("protocol").and_then(|p| p.as_str()) == Some("m3u8_native");
+    Some(ResolvedSource {
+        stream_url,
+        http_headers,
+        title,
+        duration,
+        is_hls,
+    })
+}
+
+/// yt-dlp を自前で起動して YouTube の音源（URL / 検索）を解決する。
+/// songbird 内蔵の解決は、タイムアウトしてもプロセスを止められず、
+/// 再生開始時にもう一度 yt-dlp が動くため、kill_on_drop と
+/// タイムアウトを付けた自前の起動に置き換える。解決はこの1回だけ。
+pub async fn resolve_youtube(query_arg: &str) -> Option<ResolvedSource> {
+    let output = match tokio::time::timeout(
+        RESOLVE_TIMEOUT,
+        tokio::process::Command::new("yt-dlp")
+            .args([
+                "-j",
+                query_arg,
+                "-f",
+                "ba[abr>0][vcodec=none]/best",
+                "--no-playlist",
+            ])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    {
+        Ok(Ok(output)) => output,
+        Ok(Err(e)) => {
+            tracing::warn!("yt-dlp を起動できませんでした: {e}");
+            return None;
+        }
+        Err(_) => {
+            tracing::warn!("yt-dlp の解決がタイムアウトしました");
+            return None;
+        }
+    };
+    if !output.status.success() {
+        tracing::warn!(
+            "yt-dlp が失敗しました: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return None;
+    }
+    parse_ytdl_output(&output.stdout)
+}
 
 /// yt-dlp に渡してよい URL か。汎用抽出器で内部ネットワーク等を
 /// 叩けないよう、YouTube のドメインだけを通す（SSRF 対策）。
@@ -140,6 +225,9 @@ pub struct MusicState {
     pub track_info: Arc<DashMap<(u64, Uuid), TrackInfo>>,
     /// guild_id -> 現在の音量（0.0〜2.0）。
     pub volumes: Arc<DashMap<u64, f32>>,
+    /// guild_id -> /play の直列化ロック。上限チェックとキュー投入の間に
+    /// 別の /play が割り込むと上限をすり抜けられるため、その区間を守る。
+    pub play_locks: Arc<DashMap<u64, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl MusicState {
@@ -149,6 +237,14 @@ impl MusicState {
             .get(&guild_id)
             .map(|v| *v)
             .unwrap_or_else(|| clamp_volume_percent(settings.default_volume_percent))
+    }
+
+    /// ギルドの /play 直列化ロックを返す。
+    pub fn play_lock(&self, guild_id: u64) -> Arc<tokio::sync::Mutex<()>> {
+        self.play_locks
+            .entry(guild_id)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     /// ギルドのトラック情報を掃除する（stop / 退出時）。
@@ -256,6 +352,21 @@ mod tests {
         let duration = probe_duration(wav).expect("WAV の長さを測れるはず");
         assert!((duration.as_secs_f64() - 1.0).abs() < 0.1, "{duration:?}");
         assert!(probe_duration(b"not audio".to_vec()).is_none());
+    }
+
+    #[test]
+    fn parses_ytdl_json() {
+        let json = r#"{"url": "https://example.com/stream", "title": "テスト曲", "duration": 185.5, "protocol": "https", "http_headers": {"User-Agent": "UA", "Accept": "*/*"}}"#;
+        let resolved = parse_ytdl_output(json.as_bytes()).expect("解釈できるはず");
+        assert_eq!(resolved.stream_url, "https://example.com/stream");
+        assert_eq!(resolved.title.as_deref(), Some("テスト曲"));
+        assert_eq!(resolved.duration, Some(Duration::from_secs_f64(185.5)));
+        assert!(!resolved.is_hls);
+        assert_eq!(resolved.http_headers.len(), 2);
+        // url が無い・JSON でないものは弾く
+        assert!(parse_ytdl_output(br#"{"title": "x"}"#).is_none());
+        assert!(parse_ytdl_output(b"not json").is_none());
+        assert!(parse_ytdl_output(b"").is_none());
     }
 
     #[test]
