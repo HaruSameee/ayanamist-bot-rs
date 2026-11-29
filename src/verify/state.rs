@@ -36,7 +36,7 @@ impl Challenge {
         if self.is_expired(now) {
             return SubmitOutcome::Expired;
         }
-        if input.trim().eq_ignore_ascii_case(&self.answer) {
+        if normalize_answer(input) == normalize_answer(&self.answer) {
             return SubmitOutcome::Correct;
         }
         self.attempts += 1;
@@ -44,6 +44,25 @@ impl Challenge {
             invalidated: self.attempts >= MAX_ATTEMPTS,
         }
     }
+}
+
+/// 入力のゆれをならす: 空白（全角も）を消し、全角英数字を半角にし、英字は大文字にし、
+/// 数字の先頭の 0 を落とす（「０１２」も「12」と同じ扱い）。
+pub fn normalize_answer(input: &str) -> String {
+    let s: String = input
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
+        let trimmed = s.trim_start_matches('0');
+        return if trimmed.is_empty() { "0" } else { trimmed }.to_string();
+    }
+    s
 }
 
 #[derive(Default)]
@@ -97,19 +116,28 @@ mod tests {
 
     #[test]
     fn submit_accepts_answer_case_insensitively() {
-        let mut ch = Challenge::new("Ab3De".to_string(), at(0));
-        assert!(matches!(ch.submit("ab3de", at(1)), SubmitOutcome::Correct));
-        assert!(matches!(ch.submit("AB3DE", at(1)), SubmitOutcome::Correct));
-        assert!(matches!(
-            ch.submit(" ab3de ", at(1)),
-            SubmitOutcome::Correct
-        ));
+        let mut ch = Challenge::new("56".to_string(), at(0));
+        for input in ["56", " 56 ", "５６", "　５６　", "056", "5 6"] {
+            assert!(
+                matches!(ch.submit(input, at(1)), SubmitOutcome::Correct),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_answer_handles_width_space_and_zeros() {
+        assert_eq!(normalize_answer("１２"), "12");
+        assert_eq!(normalize_answer(" 0012 "), "12");
+        assert_eq!(normalize_answer("0"), "0");
+        assert_eq!(normalize_answer("ａｂ"), "AB");
+        assert_eq!(normalize_answer(""), "");
     }
 
     #[test]
     fn submit_rejects_wrong_answer() {
-        let mut ch = Challenge::new("Ab3De".to_string(), at(0));
-        let SubmitOutcome::Wrong { invalidated } = ch.submit("xxxxx", at(1)) else {
+        let mut ch = Challenge::new("56".to_string(), at(0));
+        let SubmitOutcome::Wrong { invalidated } = ch.submit("55", at(1)) else {
             panic!("expected Wrong");
         };
         assert!(!invalidated);
@@ -118,25 +146,25 @@ mod tests {
 
     #[test]
     fn submit_within_ttl_is_not_expired() {
-        let mut ch = Challenge::new("Ab3De".to_string(), at(0));
+        let mut ch = Challenge::new("56".to_string(), at(0));
         let now = at(TIME_LIMIT.as_secs());
         assert!(!ch.is_expired(now));
-        assert!(matches!(ch.submit("Ab3De", now), SubmitOutcome::Correct));
+        assert!(matches!(ch.submit("56", now), SubmitOutcome::Correct));
     }
 
     #[test]
     fn submit_after_ttl_is_expired() {
-        let mut ch = Challenge::new("Ab3De".to_string(), at(0));
+        let mut ch = Challenge::new("56".to_string(), at(0));
         let now = at(TIME_LIMIT.as_secs() + 1);
         assert!(ch.is_expired(now));
-        assert!(matches!(ch.submit("Ab3De", now), SubmitOutcome::Expired));
+        assert!(matches!(ch.submit("56", now), SubmitOutcome::Expired));
     }
 
     #[test]
     fn third_wrong_attempt_invalidates_challenge() {
-        let mut ch = Challenge::new("Ab3De".to_string(), at(0));
+        let mut ch = Challenge::new("56".to_string(), at(0));
         for (i, expected) in [false, false, true].iter().enumerate() {
-            let SubmitOutcome::Wrong { invalidated } = ch.submit("xxxxx", at(1)) else {
+            let SubmitOutcome::Wrong { invalidated } = ch.submit("55", at(1)) else {
                 panic!("expected Wrong on attempt {}", i + 1);
             };
             assert_eq!(&invalidated, expected);
