@@ -24,6 +24,7 @@ cargo run
 | `DASHBOARD_PUBLIC_URL` | Dashboard 利用時 | 公開 URL（例: `https://bot.example.com`）。OAuth のリダイレクト URI は `{DASHBOARD_PUBLIC_URL}/auth/callback` を Discord Developer Portal に登録する |
 | `DASHBOARD_SESSION_SECRET` | 任意（推奨） | セッション Cookie の署名鍵（長くランダムな文字列）。未設定だと一時的な鍵が生成され、再起動で全セッションが切れる |
 | `DASHBOARD_BIND` | 任意 | 待受アドレス（デフォルトは config.toml の `dashboard.bind`、標準では `127.0.0.1:8080`） |
+| `DASHBOARD_OWNER_IDS` | 任意 | サーバーオーナー以外に Dashboard でオーナー扱いするユーザーID（カンマ区切り）。security 設定の保存などオーナー限定の操作を許可する |
 
 Dashboard は config.toml の `dashboard.enabled = true` か `DISCORD_CLIENT_ID` の設定がある場合に、`DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `DASHBOARD_PUBLIC_URL` の3つが揃うと有効になる。ログインはスタッフ以上、設定の書き換えはサーバーオーナーまたは ADMINISTRATOR 権限を持つメンバーだけが行える。
 

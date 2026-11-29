@@ -368,6 +368,18 @@ async fn main() -> Result<(), Error> {
                             );
                             buf
                         });
+                    let extra_owner_ids = match env::var("DASHBOARD_OWNER_IDS") {
+                        Ok(raw) => {
+                            let (ids, invalid) = web::auth::parse_owner_ids(&raw);
+                            for token in &invalid {
+                                tracing::warn!(
+                                    "DASHBOARD_OWNER_IDS の項目を解釈できませんでした: {token}"
+                                );
+                            }
+                            ids
+                        }
+                        Err(_) => Vec::new(),
+                    };
                     let state = web::WebState {
                         config: config.clone(),
                         db: pool.clone(),
@@ -377,6 +389,7 @@ async fn main() -> Result<(), Error> {
                         client_secret,
                         public_url: public_url.trim_end_matches('/').to_string(),
                         session_secret,
+                        extra_owner_ids,
                         started_at: db::now_unix(),
                     };
                     tokio::spawn(async move {

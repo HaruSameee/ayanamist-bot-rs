@@ -25,6 +25,8 @@ pub struct WebState {
     pub public_url: String,
     /// セッション Cookie の署名鍵。
     pub session_secret: Vec<u8>,
+    /// サーバーオーナー以外でオーナー扱いするユーザーID（環境変数 DASHBOARD_OWNER_IDS）。
+    pub extra_owner_ids: Vec<u64>,
     /// プロセス起動時刻（unix）。
     pub started_at: i64,
 }
@@ -234,6 +236,7 @@ mod tests {
             client_secret: "secret".to_string(),
             public_url: "http://localhost:8080".to_string(),
             session_secret: vec![7u8; 32],
+            extra_owner_ids: Vec::new(),
             started_at: 0,
         }
     }

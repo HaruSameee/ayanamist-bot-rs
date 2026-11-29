@@ -181,6 +181,29 @@ pub enum AccessLevel {
     Admin,
 }
 
+/// 環境変数 DASHBOARD_OWNER_IDS の値（カンマ区切りのユーザーID）を解釈する。
+/// 解釈できたIDと、できなかった項目を返す（呼び出し側で警告を出すため）。
+pub fn parse_owner_ids(raw: &str) -> (Vec<u64>, Vec<String>) {
+    let mut ids = Vec::new();
+    let mut invalid = Vec::new();
+    for token in raw.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        match token.parse::<u64>() {
+            Ok(id) => ids.push(id),
+            Err(_) => invalid.push(token.to_string()),
+        }
+    }
+    (ids, invalid)
+}
+
+/// Dashboard でオーナー扱いするか: サーバーオーナー本人か、追加オーナーIDに含まれるか。
+fn is_dashboard_owner(extra_owner_ids: &[u64], guild_owner_id: u64, uid: u64) -> bool {
+    uid == guild_owner_id || extra_owner_ids.contains(&uid)
+}
+
 /// ユーザーの現在のアクセスレベルを実地に判定する。
 /// オーナーと ADMINISTRATOR は Admin、スタッフロールと MODERATE_MEMBERS は Staff。
 pub async fn access_level(state: &WebState, uid: u64) -> AccessLevel {
@@ -189,7 +212,7 @@ pub async fn access_level(state: &WebState, uid: u64) -> AccessLevel {
     let Ok(guild) = state.http.get_guild(guild_id).await else {
         return AccessLevel::None;
     };
-    if guild.owner_id == user_id {
+    if is_dashboard_owner(&state.extra_owner_ids, guild.owner_id.get(), uid) {
         return AccessLevel::Admin;
     }
     let Ok(member) = guild_id.member(state.http.as_ref(), user_id).await else {
@@ -245,7 +268,9 @@ pub async fn require_owner(state: &WebState, headers: &HeaderMap) -> Result<Sess
         .http
         .get_guild(serenity::GuildId::new(state.guild_id()))
         .await;
-    if guild.is_ok_and(|guild| guild.owner_id.get() == user.uid) {
+    if guild.is_ok_and(|guild| {
+        is_dashboard_owner(&state.extra_owner_ids, guild.owner_id.get(), user.uid)
+    }) {
         Ok(user)
     } else {
         Err(error_page(
@@ -416,6 +441,41 @@ pub fn login_page() -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parse_owner_ids_accepts_comma_separated_ids() {
+        let (ids, invalid) = parse_owner_ids("452496068064837642, 1116533126726963241");
+        assert_eq!(ids, vec![452496068064837642, 1116533126726963241]);
+        assert!(invalid.is_empty());
+    }
+
+    #[test]
+    fn parse_owner_ids_skips_empty_and_collects_invalid() {
+        let (ids, invalid) = parse_owner_ids(" ,123,abc,,");
+        assert_eq!(ids, vec![123]);
+        assert_eq!(invalid, vec!["abc".to_string()]);
+    }
+
+    #[test]
+    fn dashboard_owner_matches_guild_owner_or_extra_ids() {
+        let extra = vec![452496068064837642];
+        assert!(is_dashboard_owner(
+            &extra,
+            1116533126726963241,
+            1116533126726963241
+        ));
+        assert!(is_dashboard_owner(
+            &extra,
+            1116533126726963241,
+            452496068064837642
+        ));
+        assert!(!is_dashboard_owner(&extra, 1116533126726963241, 999));
+        assert!(!is_dashboard_owner(
+            &[],
+            1116533126726963241,
+            452496068064837642
+        ));
+    }
+
     use super::*;
 
     #[test]
