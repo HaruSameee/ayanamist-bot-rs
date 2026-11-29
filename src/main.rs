@@ -10,6 +10,7 @@ mod logger;
 mod madomagi;
 mod moderation;
 mod music;
+mod ocean;
 mod pokemon;
 mod proxy;
 mod roles;
