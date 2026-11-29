@@ -40,9 +40,9 @@ struct Data {
 
 /// メンションを「表示だけ」にして通知を飛ばさない返信を作る。
 /// bot の投稿でユーザーを呼び出す必要はない、という運用方針。
-pub fn no_ping_reply(content: String) -> poise::CreateReply {
+pub fn no_ping_reply(content: impl Into<String>) -> poise::CreateReply {
     poise::CreateReply::default()
-        .content(content)
+        .content(content.into())
         .allowed_mentions(serenity::CreateAllowedMentions::new())
 }
 

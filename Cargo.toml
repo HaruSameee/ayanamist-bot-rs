@@ -46,6 +46,9 @@ hmac = "0.12"
 sha2 = "0.10"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
 songbird = { version = "0.5", features = ["serenity", "builtin-queue"] }
+# songbird のデコードは symphonia の feature で有効化する（無いと DCA / 生PCMしか再生できない）
+symphonia = { version = "0.5", features = ["mkv", "isomp4", "aac", "mp3", "ogg", "wav", "flac", "pcm"] }
+async-trait = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

@@ -3,6 +3,7 @@ pub mod handler;
 
 use crate::Data;
 use dashmap::DashMap;
+use poise::serenity_prelude as serenity;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,6 +16,83 @@ pub const MODULE: &str = "music";
 pub const MAX_ATTACHMENT_BYTES: u64 = 30 * 1024 * 1024;
 /// 添付ファイルの長さ上限（5分）。
 pub const MAX_ATTACHMENT_DURATION: Duration = Duration::from_secs(5 * 60);
+/// キュー全体の上限。
+pub const MAX_QUEUE_LEN: usize = 50;
+/// 1人あたりのキュー上限。
+pub const MAX_PER_USER: usize = 10;
+/// YouTube 動画の長さ上限（ライブ配信や長時間動画を弾く）。
+pub const MAX_YOUTUBE_DURATION: Duration = Duration::from_secs(2 * 60 * 60);
+/// yt-dlp のメタデータ解決タイムアウト。
+pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// yt-dlp に渡してよい URL か。汎用抽出器で内部ネットワーク等を
+/// 叩けないよう、YouTube のドメインだけを通す（SSRF 対策）。
+pub fn is_youtube_url(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or("");
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+    host == "youtu.be" || host == "youtube.com" || host.ends_with(".youtube.com")
+}
+
+/// 音声バイト列の長さを symphonia で測る。対応形式でない・測れない場合は None。
+/// パケットの再生時間を合計するため、コンテナが n_frames を持たなくても測れる。
+pub fn probe_duration(bytes: Vec<u8>) -> Option<Duration> {
+    use symphonia::core::{
+        formats::FormatOptions, io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
+    };
+    let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+    let mut format = symphonia::default::get_probe()
+        .format(
+            &Hint::new(),
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .ok()?
+        .format;
+    let track = format.default_track()?;
+    let track_id = track.id;
+    let time_base = track.codec_params.time_base?;
+    let mut total_ts: u64 = 0;
+    while let Ok(packet) = format.next_packet() {
+        if packet.track_id() == track_id {
+            total_ts = total_ts.saturating_add(packet.dur());
+        }
+    }
+    if total_ts == 0 {
+        return None;
+    }
+    let time = time_base.calc_time(total_ts);
+    Some(Duration::from_secs(time.seconds) + Duration::from_secs_f64(time.frac))
+}
+
+/// 再生エラー時に、/play を受け付けたチャンネルへ通知するハンドラ。
+/// タイトルはユーザー由来の文字列なので、メンション通知は飛ばさない。
+pub struct TrackErrorNotifier {
+    pub http: std::sync::Arc<serenity::Http>,
+    pub channel_id: serenity::ChannelId,
+    pub title: String,
+}
+
+#[async_trait::async_trait]
+impl songbird::EventHandler for TrackErrorNotifier {
+    async fn act(&self, _ctx: &songbird::events::EventContext<'_>) -> Option<songbird::Event> {
+        let _ = self
+            .channel_id
+            .send_message(
+                &self.http,
+                serenity::CreateMessage::new()
+                    .content(format!("⚠ 再生に失敗しました: **{}**", self.title))
+                    .allowed_mentions(serenity::CreateAllowedMentions::new()),
+            )
+            .await;
+        None
+    }
+}
 
 /// 音楽機能の設定。Dashboard の guild_settings で管理する。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,6 +219,43 @@ mod tests {
         assert_eq!(format_duration(Some(Duration::from_secs(5))), "0:05");
         assert_eq!(format_duration(Some(Duration::from_secs(185))), "3:05");
         assert_eq!(format_duration(Some(Duration::from_secs(3725))), "1:02:05");
+    }
+
+    #[test]
+    fn youtube_url_allowlist() {
+        assert!(is_youtube_url("https://www.youtube.com/watch?v=abc"));
+        assert!(is_youtube_url("https://youtu.be/abc"));
+        assert!(is_youtube_url("https://music.youtube.com/watch?v=abc"));
+        assert!(is_youtube_url("https://youtube.com/watch?v=abc"));
+        assert!(!is_youtube_url("https://127.0.0.1:8080/"));
+        assert!(!is_youtube_url("http://169.254.169.254/latest/meta-data/"));
+        assert!(!is_youtube_url("https://youtube.com.evil.example/watch"));
+        assert!(!is_youtube_url("https://notyoutube.com/watch"));
+        assert!(!is_youtube_url("https://example.com/song.mp3"));
+    }
+
+    #[test]
+    fn probe_measures_wav_duration() {
+        // 8000Hz / 16bit / モノラル / 1秒の無音 WAV を組み立てる
+        let sample_rate: u32 = 8000;
+        let data_len: u32 = sample_rate * 2;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        wav.resize(wav.len() + data_len as usize, 0);
+        let duration = probe_duration(wav).expect("WAV の長さを測れるはず");
+        assert!((duration.as_secs_f64() - 1.0).abs() < 0.1, "{duration:?}");
+        assert!(probe_duration(b"not audio".to_vec()).is_none());
     }
 
     #[test]

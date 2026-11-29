@@ -40,6 +40,19 @@ async fn guard(ctx: Context<'_>) -> Result<Option<(GuildId, MusicSettings)>, Err
         .await?;
         return Ok(None);
     }
+    // bot が接続中のときは、同じ VC にいる人だけが操作できる
+    // （別の VC からの引き抜きや、無関係な人による停止を防ぐ）
+    if let Some(bot_channel) = bot_voice_channel(ctx, guild_id)
+        && author_voice_channel(ctx, guild_id) != Some(bot_channel)
+    {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("bot と同じボイスチャンネルに参加してください。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(None);
+    }
     Ok(Some((guild_id, settings)))
 }
 
@@ -98,13 +111,6 @@ async fn ensure_joined(
         return Ok(None);
     };
     if let Some(call) = manager.get(guild_id) {
-        // 別の VC に接続中なら、実行者の VC へ移動する
-        if let Some(author_channel) = author_voice_channel(ctx, guild_id)
-            && bot_voice_channel(ctx, guild_id) != Some(author_channel)
-        {
-            let mut call = call.lock().await;
-            let _ = call.join(author_channel).await;
-        }
         return Ok(Some(call));
     }
     let Some(channel_id) = author_voice_channel(ctx, guild_id) else {
@@ -170,21 +176,19 @@ pub async fn join(ctx: Context<'_>) -> Result<(), Error> {
         return Ok(());
     };
     if manager.get(guild_id).is_some() {
-        // 既に接続している場合は実行者のチャンネルへ移動する
-        if bot_voice_channel(ctx, guild_id) != Some(channel_id)
-            && let Some(call) = manager.get(guild_id)
-        {
-            let mut call = call.lock().await;
-            let _ = call.join(channel_id).await;
-        }
-        ctx.say(format!("🔊 <#{channel_id}> に接続しました"))
-            .await?;
+        let current = bot_voice_channel(ctx, guild_id).unwrap_or(channel_id);
+        ctx.send(crate::no_ping_reply(format!(
+            "🔊 既に <#{current}> に接続しています"
+        )))
+        .await?;
         return Ok(());
     }
     match manager.join(guild_id, channel_id).await {
         Ok(_) => {
-            ctx.say(format!("🔊 <#{channel_id}> に接続しました"))
-                .await?;
+            ctx.send(crate::no_ping_reply(format!(
+                "🔊 <#{channel_id}> に接続しました"
+            )))
+            .await?;
         }
         Err(e) => {
             tracing::error!("VC への接続に失敗: {e}");
@@ -229,17 +233,105 @@ pub async fn play(
         .await?;
         return Ok(());
     }
+    // URL は YouTube のドメインだけを許可する（yt-dlp の汎用抽出器で
+    // 内部ネットワーク等を叩けないようにする SSRF 対策）
+    if let Some(query) = &query
+        && file.is_none()
+        && music::classify_query(query) == QueryKind::Url
+        && !music::is_youtube_url(query.trim())
+    {
+        ctx.send(
+            poise::CreateReply::default()
+                .content("対応しているのは YouTube の URL だけです。")
+                .ephemeral(true),
+        )
+        .await?;
+        return Ok(());
+    }
     // 接続や yt-dlp の解決に時間がかかるため、早めに defer する
     ctx.defer().await?;
     let Some(call) = ensure_joined(ctx, guild_id).await? else {
         return Ok(());
     };
 
+    // キューの上限（全体・1人あたり）。古いトラック情報はここで掃除する
+    {
+        let call = call.lock().await;
+        let live = call.queue().current_queue();
+        ctx.data().music_state.track_info.retain(|(gid, uuid), _| {
+            *gid != guild_id.get() || live.iter().any(|h| h.uuid() == *uuid)
+        });
+        if live.len() >= music::MAX_QUEUE_LEN {
+            ctx.send(crate::no_ping_reply(format!(
+                "キューが上限（{} 件）に達しています。",
+                music::MAX_QUEUE_LEN
+            )))
+            .await?;
+            return Ok(());
+        }
+        let mine = live
+            .iter()
+            .filter(|handle| {
+                ctx.data()
+                    .music_state
+                    .track_info
+                    .get(&(guild_id.get(), handle.uuid()))
+                    .map(|info| info.requester_id)
+                    == Some(ctx.author().id.get())
+            })
+            .count();
+        if mine >= music::MAX_PER_USER {
+            ctx.send(crate::no_ping_reply(format!(
+                "1人あたりのキュー上限（{} 件）に達しています。",
+                music::MAX_PER_USER
+            )))
+            .await?;
+            return Ok(());
+        }
+    }
+
     let http = ctx.data().http_client.clone();
     let mut fallback_title = "不明なタイトル".to_string();
+    let mut probed_duration: Option<std::time::Duration> = None;
     let mut input: Input = match (&query, &file) {
         (_, Some(attachment)) => {
             fallback_title = attachment.filename.clone();
+            // HttpRequest はメタデータを返さないため、長さ制限は
+            // バイト列を symphonia で probe して判定する
+            let bytes = match http.get(&attachment.url).send().await {
+                Ok(resp) => resp.bytes().await.ok(),
+                Err(_) => None,
+            };
+            let Some(bytes) = bytes.filter(|b| b.len() as u64 <= music::MAX_ATTACHMENT_BYTES)
+            else {
+                ctx.send(crate::no_ping_reply(
+                    "添付ファイルを読み込めませんでした。".to_string(),
+                ))
+                .await?;
+                return Ok(());
+            };
+            probed_duration =
+                tokio::task::spawn_blocking(move || music::probe_duration(bytes.to_vec()))
+                    .await
+                    .ok()
+                    .flatten();
+            match probed_duration {
+                Some(duration) if duration > music::MAX_ATTACHMENT_DURATION => {
+                    ctx.send(crate::no_ping_reply(
+                        "添付ファイルが長すぎます（上限 5分）。".to_string(),
+                    ))
+                    .await?;
+                    return Ok(());
+                }
+                Some(_) => {}
+                None => {
+                    ctx.send(crate::no_ping_reply(
+                        "対応していない形式か、長さを確認できないファイルです。".to_string(),
+                    ))
+                    .await?;
+                    return Ok(());
+                }
+            }
             HttpRequest::new(http, attachment.url.clone()).into()
         }
         (Some(query), None) => match music::classify_query(query) {
@@ -252,20 +344,43 @@ pub async fn play(
         (None, None) => unreachable!(),
     };
 
-    let metadata = input.aux_metadata().await.ok();
-    if query.is_some() && metadata.is_none() {
+    let metadata = if file.is_some() {
+        None
+    } else {
+        match tokio::time::timeout(music::RESOLVE_TIMEOUT, input.aux_metadata()).await {
+            Ok(result) => result.ok(),
+            Err(_) => None,
+        }
+    };
+    if file.is_none() && metadata.is_none() {
         // YouTube の解決に失敗した URL / 検索は、キューに入れても再生できない
-        ctx.say("音源を解決できませんでした。URL を確認するか、別の検索ワードで試してください。")
-            .await?;
+        ctx.send(crate::no_ping_reply(
+            "音源を解決できませんでした。URL を確認するか、別の検索ワードで試してください。"
+                .to_string(),
+        ))
+        .await?;
         return Ok(());
     }
-    let duration = metadata.as_ref().and_then(|meta| meta.duration);
-    if file.is_some()
-        && let Some(duration) = duration
-        && duration > music::MAX_ATTACHMENT_DURATION
-    {
-        ctx.say("添付ファイルが長すぎます（上限 5分）。").await?;
-        return Ok(());
+    let duration = probed_duration.or_else(|| metadata.as_ref().and_then(|meta| meta.duration));
+    if file.is_none() {
+        // 長さが取れない YouTube 動画はライブ配信とみなして弾く
+        match duration {
+            None => {
+                ctx.send(crate::no_ping_reply(
+                    "ライブ配信、または長さの分からない動画は再生できません。".to_string(),
+                ))
+                .await?;
+                return Ok(());
+            }
+            Some(duration) if duration > music::MAX_YOUTUBE_DURATION => {
+                ctx.send(crate::no_ping_reply(
+                    "長すぎる動画は再生できません（上限 2時間）。".to_string(),
+                ))
+                .await?;
+                return Ok(());
+            }
+            _ => {}
+        }
     }
     let title = metadata
         .as_ref()
@@ -279,6 +394,15 @@ pub async fn play(
         call.enqueue_input(input).await
     };
     let _ = handle.set_volume(volume);
+    // 再生に失敗したら、受け付けたチャンネルへ通知する
+    let _ = handle.add_event(
+        songbird::Event::Track(songbird::events::TrackEvent::Error),
+        music::TrackErrorNotifier {
+            http: ctx.serenity_context().http.clone(),
+            channel_id: ctx.channel_id(),
+            title: title.clone(),
+        },
+    );
     ctx.data().music_state.track_info.insert(
         (guild_id.get(), handle.uuid()),
         TrackInfo {
@@ -289,23 +413,12 @@ pub async fn play(
     );
     let position = {
         let call = call.lock().await;
-        // 終了・スキップ済みトラックの表示情報を掃除する（溜まり続けるため）
-        let live: Vec<uuid::Uuid> = call
-            .queue()
-            .current_queue()
-            .iter()
-            .map(|handle| handle.uuid())
-            .collect();
-        ctx.data()
-            .music_state
-            .track_info
-            .retain(|(gid, uuid), _| *gid != guild_id.get() || live.contains(uuid));
         call.queue().len()
     };
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "🎵 キューに追加しました（{position} 番目）: **{title}**（{}）",
         music::format_duration(duration)
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -323,7 +436,7 @@ pub async fn skip(ctx: Context<'_>) -> Result<(), Error> {
     match call.queue().current() {
         Some(_) => {
             let _ = call.queue().skip();
-            ctx.say("⏭ スキップしました").await?;
+            ctx.send(crate::no_ping_reply("⏭ スキップしました")).await?;
         }
         None => {
             ctx.send(
@@ -351,7 +464,8 @@ pub async fn stop(ctx: Context<'_>) -> Result<(), Error> {
         call.queue().stop();
     }
     ctx.data().music_state.clear_guild(guild_id.get());
-    ctx.say("⏹ 停止してキューを空にしました").await?;
+    ctx.send(crate::no_ping_reply("⏹ 停止してキューを空にしました"))
+        .await?;
     Ok(())
 }
 
@@ -375,7 +489,7 @@ pub async fn leave(ctx: Context<'_>) -> Result<(), Error> {
     }
     let _ = manager.remove(guild_id).await;
     ctx.data().music_state.clear_guild(guild_id.get());
-    ctx.say("👋 退出しました").await?;
+    ctx.send(crate::no_ping_reply("👋 退出しました")).await?;
     Ok(())
 }
 
@@ -390,7 +504,7 @@ pub async fn pause(ctx: Context<'_>) -> Result<(), Error> {
     };
     let call = call.lock().await;
     let _ = call.queue().pause();
-    ctx.say("⏸ 一時停止しました").await?;
+    ctx.send(crate::no_ping_reply("⏸ 一時停止しました")).await?;
     Ok(())
 }
 
@@ -405,7 +519,7 @@ pub async fn resume(ctx: Context<'_>) -> Result<(), Error> {
     };
     let call = call.lock().await;
     let _ = call.queue().resume();
-    ctx.say("▶ 再開しました").await?;
+    ctx.send(crate::no_ping_reply("▶ 再開しました")).await?;
     Ok(())
 }
 
@@ -504,11 +618,11 @@ pub async fn nowplaying(ctx: Context<'_>) -> Result<(), Error> {
         .await
         .map(|state| state.position)
         .unwrap_or_default();
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "🎵 再生中: **{title}**（{} / {}）— <@{requester}>",
         music::format_duration(Some(position)),
         music::format_duration(duration)
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -525,7 +639,10 @@ pub async fn volume(
     let state = &ctx.data().music_state;
     let Some(percent) = percent else {
         let current = (state.volume(guild_id.get(), &settings) * 100.0).round() as u32;
-        ctx.say(format!("🔊 現在の音量は {current}% です")).await?;
+        ctx.send(crate::no_ping_reply(format!(
+            "🔊 現在の音量は {current}% です"
+        )))
+        .await?;
         return Ok(());
     };
     let value = music::clamp_volume_percent(percent);
@@ -535,12 +652,16 @@ pub async fn volume(
         .and_then(|manager| manager.get(guild_id))
     {
         let call = call.lock().await;
-        if let Some(current) = call.queue().current() {
-            let _ = current.set_volume(value);
+        // 再生中だけでなく、キューに入っている曲すべてへ反映する
+        for handle in call.queue().current_queue() {
+            let _ = handle.set_volume(value);
         }
     }
-    ctx.say(format!("🔊 音量を {}% にしました", percent.min(200)))
-        .await?;
+    ctx.send(crate::no_ping_reply(format!(
+        "🔊 音量を {}% にしました",
+        percent.min(200)
+    )))
+    .await?;
     Ok(())
 }
 
@@ -573,10 +694,12 @@ pub async fn loop_cmd(ctx: Context<'_>) -> Result<(), Error> {
         .unwrap_or(false);
     if looping {
         let _ = handle.disable_loop();
-        ctx.say("🔂 ループを無効にしました").await?;
+        ctx.send(crate::no_ping_reply("🔂 ループを無効にしました"))
+            .await?;
     } else {
         let _ = handle.enable_loop();
-        ctx.say("🔂 ループを有効にしました").await?;
+        ctx.send(crate::no_ping_reply("🔂 ループを有効にしました"))
+            .await?;
     }
     Ok(())
 }
@@ -600,6 +723,7 @@ pub async fn shuffle(ctx: Context<'_>) -> Result<(), Error> {
             }
         });
     }
-    ctx.say("🔀 キューをシャッフルしました").await?;
+    ctx.send(crate::no_ping_reply("🔀 キューをシャッフルしました"))
+        .await?;
     Ok(())
 }
