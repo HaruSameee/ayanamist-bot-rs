@@ -201,12 +201,14 @@ pub async fn enforce_hold(
     );
     if let Some(channel_id) = security::log_channel_id(data) {
         serenity::ChannelId::new(channel_id)
-            .say(
+            .send_message(
                 ctx,
-                format!(
-                    "🛡 Quarantine Hold: <@{}> のロール変更を巻き戻しました（隔離中）",
-                    user_id.get()
-                ),
+                serenity::CreateMessage::new()
+                    .content(format!(
+                        "🛡 Quarantine Hold: <@{}> のロール変更を巻き戻しました（隔離中）",
+                        user_id.get()
+                    ))
+                    .allowed_mentions(serenity::CreateAllowedMentions::new()),
             )
             .await
             .map_err(|e| tracing::warn!("セキュリティログの投稿に失敗: {e}"))

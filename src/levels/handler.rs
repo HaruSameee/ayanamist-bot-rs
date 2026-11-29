@@ -115,11 +115,13 @@ pub async fn announce_level_up(
     else {
         return;
     };
-    let mut message = serenity::CreateMessage::new().content(format!(
-        "🎉 <@{}> がレベル {} に上がりました！",
-        user_id.get(),
-        grant.new_level
-    ));
+    let mut message = serenity::CreateMessage::new()
+        .content(format!(
+            "🎉 <@{}> がレベル {} に上がりました！",
+            user_id.get(),
+            grant.new_level
+        ))
+        .allowed_mentions(serenity::CreateAllowedMentions::new());
     if settings.level_card {
         match card_png(
             ctx,

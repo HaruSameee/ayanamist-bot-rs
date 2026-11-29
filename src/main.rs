@@ -38,6 +38,14 @@ struct Data {
     music_state: music::MusicState,
 }
 
+/// メンションを「表示だけ」にして通知を飛ばさない返信を作る。
+/// bot の投稿でユーザーを呼び出す必要はない、という運用方針。
+pub fn no_ping_reply(content: String) -> poise::CreateReply {
+    poise::CreateReply::default()
+        .content(content)
+        .allowed_mentions(serenity::CreateAllowedMentions::new())
+}
+
 /// イベントハンドラのエラーを記録だけして握りつぶす。
 /// `?` で伝播させると、同じイベントの後続ハンドラが実行されなくなるため。
 async fn log_handler_error(name: &str, result: Result<(), Error>) {
