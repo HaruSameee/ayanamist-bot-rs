@@ -227,7 +227,85 @@ pub async fn settings_edit(
     if !module_known(&module) {
         return Redirect::to("/settings").into_response();
     }
+    if module == "security" {
+        // security は JSON ではなくフォームで編集する
+        let settings: crate::security::SecuritySettings =
+            state.settings.get_or_default(state.guild_id(), "security");
+        let mut notice = String::new();
+        if query.saved.is_some() {
+            notice.push_str("<p class=\"ok\">保存しました。bot へ即時反映されます。</p>");
+        }
+        if let Some(error) = &query.error {
+            notice.push_str(&format!("<p class=\"error\">{}</p>", web::esc(error)));
+        }
+        return Html(web::security_form::render_page(
+            &state, &user, &settings, &notice,
+        ))
+        .into_response();
+    }
     render_settings_edit(&state, &user, &module, None, query)
+}
+
+/// POST /settings/security/form — フォームからの保存（オーナーのみ）。
+pub async fn settings_save_security_form(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Form(map): Form<std::collections::HashMap<String, String>>,
+) -> Response {
+    let user = match auth::require_owner(&state, &headers).await {
+        Ok(user) => user,
+        Err(resp) => return resp,
+    };
+    let current: crate::security::SecuritySettings =
+        state.settings.get_or_default(state.guild_id(), "security");
+    let csrf = map.get("csrf").cloned().unwrap_or_default();
+    if !auth::csrf_valid(&state, &user, &csrf) {
+        let notice =
+            "<p class=\"error\">CSRF トークンが不正です。再読み込みしてやり直してください</p>";
+        return Html(web::security_form::render_page(
+            &state, &user, &current, notice,
+        ))
+        .into_response();
+    }
+    let (parsed, errors) = web::security_form::parse_form(&map, &current);
+    if !errors.is_empty() {
+        let notice = format!(
+            "<p class=\"error\">入力を解釈できない項目があります: {}</p>",
+            web::esc(&errors.join(", "))
+        );
+        return Html(web::security_form::render_page(
+            &state, &user, &parsed, &notice,
+        ))
+        .into_response();
+    }
+    // 念のため、従来の typed 検証も通してから保存する
+    let json = serde_json::to_string(&parsed).unwrap_or_default();
+    match validate_module_json("security", &json) {
+        Ok(value) => {
+            if let Err(e) = state
+                .settings
+                .set(state.guild_id(), "security", &value)
+                .await
+            {
+                let notice = format!(
+                    "<p class=\"error\">保存に失敗しました: {}</p>",
+                    web::esc(&e.to_string())
+                );
+                return Html(web::security_form::render_page(
+                    &state, &user, &parsed, &notice,
+                ))
+                .into_response();
+            }
+            Redirect::to("/settings/security?saved=1").into_response()
+        }
+        Err(e) => {
+            let notice = format!("<p class=\"error\">{}</p>", web::esc(&e));
+            Html(web::security_form::render_page(
+                &state, &user, &parsed, &notice,
+            ))
+            .into_response()
+        }
+    }
 }
 
 fn render_settings_edit(
