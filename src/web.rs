@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod pages;
+pub mod security_form;
 
 use crate::Error;
 use crate::config::Config;
@@ -70,23 +71,34 @@ pub fn layout(title: &str, user_name: &str, body: &str) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} — ayanamist-bot Dashboard</title>
 <style>
-body {{ font-family: system-ui, sans-serif; background: #1a1b1e; color: #e6e6e6; margin: 0; }}
-header {{ background: #25262b; padding: 12px 20px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }}
-header a {{ color: #9db4ff; text-decoration: none; }}
+body {{ font-family: system-ui, sans-serif; background: radial-gradient(600px 300px at 15% -50px, rgba(181,64,74,.25), transparent 70%), radial-gradient(800px 400px at 90% -80px, rgba(143,37,53,.18), transparent 70%), linear-gradient(180deg, #380a15 0%, #22060f 45%, #12030a 100%); background-attachment: fixed; color: #f1e6e8; margin: 0; min-height: 100vh; }}
+header {{ background: rgba(18,3,10,.85); border-bottom: 1px solid #561124; padding: 12px 20px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }}
+header a {{ color: #e0808c; text-decoration: none; }}
 header a:hover {{ text-decoration: underline; }}
-header .user {{ margin-left: auto; color: #aaa; font-size: 0.9em; }}
+header .user {{ margin-left: auto; color: #c9a3ab; font-size: 0.9em; }}
 main {{ max-width: 960px; margin: 0 auto; padding: 20px; }}
+a {{ color: #e0808c; }}
 table {{ border-collapse: collapse; width: 100%; margin: 12px 0; }}
-th, td {{ border: 1px solid #3a3b40; padding: 6px 10px; text-align: left; font-size: 0.95em; }}
-th {{ background: #25262b; }}
-.card {{ background: #25262b; border-radius: 8px; padding: 16px; margin: 12px 0; }}
-textarea {{ width: 100%; min-height: 320px; background: #141518; color: #e6e6e6; border: 1px solid #3a3b40; border-radius: 6px; padding: 10px; font-family: ui-monospace, monospace; }}
-input[type=text], input[type=number] {{ background: #141518; color: #e6e6e6; border: 1px solid #3a3b40; border-radius: 6px; padding: 6px 10px; }}
-button {{ background: #3b5bdb; color: #fff; border: none; border-radius: 6px; padding: 8px 16px; cursor: pointer; }}
-button.subtle {{ background: #3a3b40; }}
-.error {{ background: #5c2626; padding: 10px 14px; border-radius: 6px; }}
-.ok {{ background: #26502c; padding: 10px 14px; border-radius: 6px; }}
-.muted {{ color: #999; }}
+th, td {{ border: 1px solid #561124; padding: 6px 10px; text-align: left; font-size: 0.95em; }}
+th {{ background: #380a15; color: #f8ecea; }}
+.card {{ background: rgba(56,10,21,.5); border: 1px solid #561124; border-radius: 10px; padding: 16px; margin: 12px 0; }}
+textarea {{ width: 100%; min-height: 320px; background: #1c040c; color: #f1e6e8; border: 1px solid #721a2b; border-radius: 6px; padding: 10px; font-family: ui-monospace, monospace; }}
+textarea.small {{ min-height: 90px; }}
+input[type=text], input[type=number], select {{ background: #1c040c; color: #f1e6e8; border: 1px solid #721a2b; border-radius: 6px; padding: 6px 10px; }}
+button {{ background: #8f2535; color: #f8ecea; border: none; border-radius: 6px; padding: 8px 16px; cursor: pointer; }}
+button:hover {{ background: #b5404a; }}
+button.subtle {{ background: #380a15; border: 1px solid #561124; }}
+.error {{ background: #721a2b; border-left: 4px solid #f8ecea; padding: 10px 14px; border-radius: 6px; }}
+.ok {{ background: #561124; border-left: 4px solid #e0808c; padding: 10px 14px; border-radius: 6px; }}
+.muted {{ color: #c9a3ab; }}
+fieldset {{ border: 1px solid #561124; border-radius: 10px; margin: 16px 0; padding: 8px 16px 16px; background: rgba(34,6,15,.45); }}
+legend {{ color: #f8ecea; font-weight: 600; padding: 0 8px; }}
+.field {{ margin: 10px 0; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }}
+.field label, .flabel {{ min-width: 280px; }}
+.field input[type=text], .field input[type=number], .field select, .field textarea {{ flex: 1; min-width: 160px; width: auto; }}
+.pair input {{ width: 90px; }}
+label.check {{ display: block; margin: 10px 0; cursor: pointer; }}
+input[type=checkbox] {{ accent-color: #b5404a; width: 16px; height: 16px; vertical-align: -3px; }}
 </style>
 </head>
 <body>
@@ -122,10 +134,11 @@ pub fn plain_page(title: &str, body: &str) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} — ayanamist-bot Dashboard</title>
 <style>
-body {{ font-family: system-ui, sans-serif; background: #1a1b1e; color: #e6e6e6; margin: 0; }}
+body {{ font-family: system-ui, sans-serif; background: radial-gradient(600px 300px at 15% -50px, rgba(181,64,74,.25), transparent 70%), linear-gradient(180deg, #380a15 0%, #22060f 45%, #12030a 100%); background-attachment: fixed; color: #f1e6e8; margin: 0; min-height: 100vh; }}
 main {{ max-width: 640px; margin: 60px auto; padding: 20px; text-align: center; }}
-a.button {{ display: inline-block; background: #5865f2; color: #fff; padding: 12px 24px; border-radius: 8px; text-decoration: none; }}
-.error {{ background: #5c2626; padding: 10px 14px; border-radius: 6px; }}
+a.button {{ display: inline-block; background: #8f2535; color: #f8ecea; padding: 12px 24px; border-radius: 8px; text-decoration: none; }}
+a.button:hover {{ background: #b5404a; }}
+.error {{ background: #721a2b; border-left: 4px solid #f8ecea; padding: 10px 14px; border-radius: 6px; }}
 </style>
 </head>
 <body><main><h1>{title}</h1>{body}</main></body>
@@ -148,6 +161,10 @@ pub fn router(state: WebState) -> Router {
             get(pages::settings_edit).post(pages::settings_save),
         )
         .route("/settings/{module}/toggle", post(pages::settings_toggle))
+        .route(
+            "/settings/security/form",
+            post(pages::settings_save_security_form),
+        )
         .route("/cases", get(pages::cases))
         .route("/cases/{id}", get(pages::case_detail))
         .route("/cases/{id}/reason", post(pages::case_reason))
