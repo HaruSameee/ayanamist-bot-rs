@@ -1,5 +1,5 @@
 use crate::image::encode_webp;
-use crate::verify::captcha::{generate_answer, render_captcha};
+use crate::verify::captcha::{generate_problem, render_captcha};
 use crate::verify::common::{COLOR_FAIL, COLOR_FOAM, COLOR_SEA, FOOTER_ICON_URL};
 use crate::verify::state::{Challenge, FailureTracker, SubmitOutcome, TIME_LIMIT};
 use crate::{Data, Error, db};
@@ -12,6 +12,7 @@ pub const START_ID: &str = "captcha:start";
 pub const ANSWER_ID: &str = "captcha:answer";
 pub const SUBMIT_ID: &str = "captcha:submit";
 const INPUT_ID: &str = "captcha:input";
+const CAPTCHA_FILE: &str = "captcha.webp";
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
 
 static CHALLENGES: LazyLock<DashMap<serenity::UserId, Challenge>> = LazyLock::new(DashMap::new);
@@ -97,10 +98,10 @@ async fn on_start(
 
     let (answer, webp) = tokio::task::spawn_blocking(|| {
         let mut rng = rand::thread_rng();
-        let answer = generate_answer(&mut rng);
-        render_captcha(&mut rng, &answer)
+        let problem = generate_problem(&mut rng);
+        render_captcha(&mut rng, &problem.expr)
             .and_then(|img| encode_webp(&img))
-            .map(|bytes| (answer, bytes))
+            .map(|bytes| (problem.answer.to_string(), bytes))
     })
     .await??;
 
@@ -109,7 +110,8 @@ async fn on_start(
     let embed = serenity::CreateEmbed::new()
         .color(COLOR_FOAM)
         .title("認証チャレンジ")
-        .description("画像に表示されている英数字を入力してください。")
+        .description("画像の計算の答えを数字で入力してください。")
+        .image(format!("attachment://{CAPTCHA_FILE}"))
         .footer(serenity::CreateEmbedFooter::new(format!(
             "制限時間：{}秒",
             TIME_LIMIT.as_secs()
@@ -125,7 +127,7 @@ async fn on_start(
             serenity::CreateInteractionResponse::Message(
                 serenity::CreateInteractionResponseMessage::new()
                     .embed(embed)
-                    .add_file(serenity::CreateAttachment::bytes(webp, "captcha.webp"))
+                    .add_file(serenity::CreateAttachment::bytes(webp, CAPTCHA_FILE))
                     .components(vec![serenity::CreateActionRow::Buttons(vec![button])])
                     .ephemeral(true),
             ),
@@ -157,8 +159,10 @@ async fn on_answer_open(
 
     let modal = serenity::CreateModal::new(SUBMIT_ID, "認証").components(vec![
         serenity::CreateActionRow::InputText(
-            serenity::CreateInputText::new(serenity::InputTextStyle::Short, "答え", INPUT_ID)
-                .placeholder("画像に表示されている英数字"),
+            serenity::CreateInputText::new(serenity::InputTextStyle::Short, "計算の答え", INPUT_ID)
+                .placeholder("数字で入力（例: 12）")
+                .min_length(1)
+                .max_length(4),
         ),
     ]);
     interaction
