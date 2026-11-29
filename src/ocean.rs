@@ -355,29 +355,6 @@ impl Canvas {
         }
     }
 
-    /// 円の輪郭（内側 `width` ぶん）。
-    pub(crate) fn stroke_circle(
-        &mut self,
-        cx: f32,
-        cy: f32,
-        r: f32,
-        width: f32,
-        color: Rgb,
-        alpha: f32,
-    ) {
-        let (bx0, by0, bx1, by1) =
-            self.bounds(cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0);
-        for y in by0..=by1 {
-            for x in bx0..=bx1 {
-                let d = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy) - r;
-                let cov = (0.5 - d).clamp(0.0, 1.0) - (0.5 - (d + width)).clamp(0.0, 1.0);
-                if cov > 0.0 {
-                    self.blend(x, y, color, cov * alpha);
-                }
-            }
-        }
-    }
-
     pub(crate) fn glow_circle(
         &mut self,
         cx: f32,
