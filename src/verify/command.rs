@@ -1,5 +1,6 @@
-use crate::verify::common::{COLOR_AQUA, GUIDE_IMAGE_URL};
+use crate::verify::common::COLOR_SEA;
 use crate::verify::handler::START_ID;
+use crate::verify::{panel, state};
 use crate::{Context, Error};
 use poise::serenity_prelude as serenity;
 
@@ -59,9 +60,13 @@ pub async fn captcha(ctx: Context<'_>) -> Result<(), Error> {
         return Ok(());
     }
 
+    // パネル画像は制限時間（state::TIME_LIMIT）を入れて毎回描く。設置は管理者だけで頻度も低い
+    let png =
+        tokio::task::spawn_blocking(|| panel::render_png(state::TIME_LIMIT.as_secs())).await??;
+
     let embed = serenity::CreateEmbed::new()
-        .color(COLOR_AQUA)
-        .image(GUIDE_IMAGE_URL);
+        .color(COLOR_SEA)
+        .attachment(panel::FILE_NAME);
 
     let button = serenity::CreateButton::new(START_ID)
         .label("認証する")
@@ -70,6 +75,7 @@ pub async fn captcha(ctx: Context<'_>) -> Result<(), Error> {
     ctx.send(
         poise::CreateReply::default()
             .embed(embed)
+            .attachment(serenity::CreateAttachment::bytes(png, panel::FILE_NAME))
             .components(vec![serenity::CreateActionRow::Buttons(vec![button])]),
     )
     .await?;

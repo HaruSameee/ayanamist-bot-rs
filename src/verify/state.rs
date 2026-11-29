@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-pub const TIME_LIMIT: Duration = Duration::from_secs(120);
+pub const TIME_LIMIT: Duration = Duration::from_secs(60);
 pub const MAX_ATTEMPTS: u32 = 3;
 pub const FAILURE_WINDOW: Duration = Duration::from_secs(5 * 60);
 pub const FAILURE_LIMIT: usize = 6;

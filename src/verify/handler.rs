@@ -1,7 +1,7 @@
 use crate::image::encode_webp;
 use crate::verify::captcha::{generate_answer, render_captcha};
-use crate::verify::common::{COLOR_AQUA, COLOR_FAIL, COLOR_WHITE, FOOTER_ICON_URL};
-use crate::verify::state::{Challenge, FailureTracker, SubmitOutcome};
+use crate::verify::common::{COLOR_FAIL, COLOR_FOAM, COLOR_SEA, FOOTER_ICON_URL};
+use crate::verify::state::{Challenge, FailureTracker, SubmitOutcome, TIME_LIMIT};
 use crate::{Data, Error, db};
 use dashmap::DashMap;
 use poise::serenity_prelude as serenity;
@@ -107,10 +107,13 @@ async fn on_start(
     CHALLENGES.insert(user_id, Challenge::new(answer, now));
 
     let embed = serenity::CreateEmbed::new()
-        .color(COLOR_WHITE)
+        .color(COLOR_FOAM)
         .title("認証チャレンジ")
         .description("画像に表示されている英数字を入力してください。")
-        .footer(serenity::CreateEmbedFooter::new("制限時間：120秒"));
+        .footer(serenity::CreateEmbedFooter::new(format!(
+            "制限時間：{}秒",
+            TIME_LIMIT.as_secs()
+        )));
 
     let button = serenity::CreateButton::new(ANSWER_ID)
         .label("回答する")
@@ -221,7 +224,7 @@ pub async fn handle_modal(
                 .await?;
 
             let embed = serenity::CreateEmbed::new()
-                .color(COLOR_AQUA)
+                .color(COLOR_SEA)
                 .title("✅ 認証成功")
                 .description("ロールを付与しました。")
                 .footer(system_footer());

@@ -9,6 +9,7 @@ mod levels;
 mod logger;
 mod madomagi;
 mod moderation;
+mod ocean;
 mod pokemon;
 mod proxy;
 mod roles;
