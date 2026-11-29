@@ -718,7 +718,7 @@ pub async fn loop_cmd(ctx: Context<'_>) -> Result<(), Error> {
     let looping = handle
         .get_info()
         .await
-        .map(|state| !matches!(state.loops, LoopState::Finite(0)))
+        .map(|state| state.loops != LoopState::default())
         .unwrap_or(false);
     if looping {
         let _ = handle.disable_loop();
