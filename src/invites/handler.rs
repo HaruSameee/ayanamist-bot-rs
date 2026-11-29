@@ -229,7 +229,12 @@ pub async fn handle_member_add(
         );
         let text = invites::render_template(&settings.join_message, &vars);
         ChannelId::new(channel_id)
-            .say(ctx, text)
+            .send_message(
+                ctx,
+                serenity::CreateMessage::new()
+                    .content(text)
+                    .allowed_mentions(serenity::CreateAllowedMentions::new()),
+            )
             .await
             .map_err(|e| tracing::warn!("参加ログの投稿に失敗: {e}"))
             .ok();
@@ -287,7 +292,12 @@ pub async fn handle_member_remove(
         );
         let text = invites::render_template(&settings.leave_message, &vars);
         ChannelId::new(channel_id)
-            .say(ctx, text)
+            .send_message(
+                ctx,
+                serenity::CreateMessage::new()
+                    .content(text)
+                    .allowed_mentions(serenity::CreateAllowedMentions::new()),
+            )
             .await
             .map_err(|e| tracing::warn!("退出ログの投稿に失敗: {e}"))
             .ok();

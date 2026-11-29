@@ -185,12 +185,12 @@ pub async fn setxp(
     .await
     .map_err(|e| tracing::warn!("レベルロールの付与に失敗: {e}"))
     .ok();
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "<@{}> のXPを {} に設定しました（レベル {}）",
         user.id.get(),
         xp.max(0),
         levels::level_from_xp(xp.max(0))
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -245,11 +245,11 @@ pub async fn levelroleadd(
         level.max(1),
     )
     .await?;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "レベルロールを設定しました: レベル {} → <@&{}>",
         level.max(1),
         role.id.get()
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -262,8 +262,11 @@ pub async fn levelroleremove(
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
     if db::delete_level_role(&ctx.data().db, guild_id.get() as i64, role.id.get() as i64).await? {
-        ctx.say(format!("レベルロールを削除しました: <@&{}>", role.id.get()))
-            .await?;
+        ctx.send(crate::no_ping_reply(format!(
+            "レベルロールを削除しました: <@&{}>",
+            role.id.get()
+        )))
+        .await?;
     } else {
         ctx.send(
             poise::CreateReply::default()
@@ -292,10 +295,10 @@ pub async fn levelrefresh(
         levels::level_from_xp(state.xp),
     )
     .await?;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "<@{}> のレベルロールを再評価しました",
         user.user.id.get()
-    ))
+    )))
     .await?;
     Ok(())
 }

@@ -58,11 +58,11 @@ pub async fn quarantine(
         &case,
     )
     .await;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "<@{}> を隔離しました（ケース #{}）",
         user.user.id.get(),
         case.id
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -111,11 +111,11 @@ pub async fn unquarantine(
         &case,
     )
     .await;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "<@{}> の隔離を解除しました（ケース #{}）",
         user.user.id.get(),
         case.id
-    ))
+    )))
     .await?;
     Ok(())
 }

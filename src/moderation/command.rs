@@ -166,7 +166,7 @@ pub async fn warn(
         }
     }
 
-    ctx.say(reply).await?;
+    ctx.send(crate::no_ping_reply(reply)).await?;
     Ok(())
 }
 
@@ -214,12 +214,12 @@ pub async fn timeout(
         ),
     )
     .await;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "ケース #{}: <@{}> を {}分タイムアウトしました",
         case.id,
         user.user.id.get(),
         minutes
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -250,11 +250,11 @@ pub async fn untimeout(
     )
     .await?;
     action::post_case_log(http, &settings, &case).await;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "ケース #{}: <@{}> のタイムアウトを解除しました",
         case.id,
         user.user.id.get()
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -295,11 +295,11 @@ pub async fn kick(
     )
     .await?;
     action::post_case_log(http, &settings, &case).await;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "ケース #{}: <@{}> をキックしました",
         case.id,
         user.user.id.get()
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -349,11 +349,11 @@ pub async fn ban(
     )
     .await?;
     action::post_case_log(http, &settings, &case).await;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "ケース #{}: <@{}> をBANしました",
         case.id,
         user.id.get()
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -385,11 +385,11 @@ pub async fn softban(
     )
     .await?;
     action::post_case_log(http, &settings, &case).await;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "ケース #{}: <@{}> をソフトBANしました",
         case.id,
         user.user.id.get()
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -431,10 +431,10 @@ pub async fn hackban(
     )
     .await?;
     action::post_case_log(http, &settings, &case).await;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "ケース #{}: <@{}> をID指定でBANしました",
         case.id, user_id
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -471,10 +471,10 @@ pub async fn unban(
     )
     .await?;
     action::post_case_log(http, &settings, &case).await;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "ケース #{}: <@{}> のBANを解除しました",
         case.id, user_id
-    ))
+    )))
     .await?;
     Ok(())
 }

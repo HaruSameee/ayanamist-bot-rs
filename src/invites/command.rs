@@ -163,12 +163,12 @@ pub async fn addinvites(
     .await?;
     let counts =
         db::invite_counts(&ctx.data().db, guild_id.get() as i64, user.id.get() as i64).await?;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "<@{}> にボーナス招待 {:+} 件（合計 {} 件）",
         user.id.get(),
         amount,
         counts.total()
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -194,12 +194,12 @@ pub async fn removeinvites(
     .await?;
     let counts =
         db::invite_counts(&ctx.data().db, guild_id.get() as i64, user.id.get() as i64).await?;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "<@{}> からボーナス招待 {} 件を剥奪（合計 {} 件）",
         user.id.get(),
         amount.abs(),
         counts.total()
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -274,11 +274,11 @@ pub async fn rankadd(
         threshold.max(1),
     )
     .await?;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "招待ランクを設定しました: valid {} 件 → <@&{}>",
         threshold.max(1),
         role.id.get()
-    ))
+    )))
     .await?;
     Ok(())
 }
@@ -291,8 +291,11 @@ pub async fn rankremove(
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
     if db::delete_invite_rank(&ctx.data().db, guild_id.get() as i64, role.id.get() as i64).await? {
-        ctx.say(format!("招待ランクを削除しました: <@&{}>", role.id.get()))
-            .await?;
+        ctx.send(crate::no_ping_reply(format!(
+            "招待ランクを削除しました: <@&{}>",
+            role.id.get()
+        )))
+        .await?;
     } else {
         ctx.send(
             poise::CreateReply::default()
@@ -328,10 +331,10 @@ pub async fn rankrefresh(
         user.user.id.get(),
     )
     .await?;
-    ctx.say(format!(
+    ctx.send(crate::no_ping_reply(format!(
         "<@{}> の招待ランクを再評価しました",
         user.user.id.get()
-    ))
+    )))
     .await?;
     Ok(())
 }
