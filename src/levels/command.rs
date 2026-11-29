@@ -109,6 +109,8 @@ pub async fn addxp(
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
     let data = ctx.data();
+    // レベルアップ判定のため、加算前のXPを控える
+    let before = db::get_user_xp(&data.db, guild_id.get() as i64, user.id.get() as i64).await?;
     let total = db::add_user_xp(
         &data.db,
         guild_id.get() as i64,
@@ -133,14 +135,33 @@ pub async fn addxp(
     .await
     .map_err(|e| tracing::warn!("レベルロールの付与に失敗: {e}"))
     .ok();
-    ctx.say(format!(
-        "<@{}> のXPを {:+} しました（総XP {}、レベル {}）",
-        user.id.get(),
-        amount,
-        total,
-        levels::level_from_xp(total)
-    ))
+    // 結果の返信ではメンションを飛ばさない（名前として表示だけする）
+    ctx.send(
+        poise::CreateReply::default()
+            .content(format!(
+                "<@{}> のXPを {:+} しました（総XP {}、レベル {}）",
+                user.id.get(),
+                amount,
+                total,
+                levels::level_from_xp(total)
+            ))
+            .allowed_mentions(serenity::CreateAllowedMentions::new()),
+    )
     .await?;
+    // レベルが上がっていたら、通常のレベルアップ通知（カード付き）も出す
+    let grant = handler::XpGrant {
+        total_xp: total,
+        old_level: levels::level_from_xp(before.xp),
+        new_level: levels::level_from_xp(total),
+    };
+    handler::announce_level_up(
+        ctx.serenity_context(),
+        data,
+        Some(ctx.channel_id()),
+        user.id,
+        &grant,
+    )
+    .await;
     Ok(())
 }
 
