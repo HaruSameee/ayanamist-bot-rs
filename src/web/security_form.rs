@@ -89,16 +89,10 @@ fn action_field(name: &str, label: &str, value: ModAction) -> String {
 
 fn ratelimit_fields(prefix: &str, label: &str, limit: &RateLimit) -> String {
     format!(
-        "<div class=\"field\"><span class=\"flabel\">{}</span><span class=\"pair\">{} /分 ・ {} /時</span></div>",
+        "<div class=\"field\"><span class=\"flabel\">{}</span><span class=\"pair\"><input type=\"number\" name=\"{prefix}.per_minute\" value=\"{}\"> /分 ・ <input type=\"number\" name=\"{prefix}.per_hour\" value=\"{}\"> /時</span></div>",
         esc(label),
-        format!(
-            "<input type=\"number\" name=\"{prefix}.per_minute\" value=\"{}\">",
-            limit.per_minute
-        ),
-        format!(
-            "<input type=\"number\" name=\"{prefix}.per_hour\" value=\"{}\">",
-            limit.per_hour
-        ),
+        limit.per_minute,
+        limit.per_hour,
     )
 }
 
@@ -734,11 +728,11 @@ mod tests {
     #[test]
     fn form_renders_all_sections() {
         let html = render_form(&SecuritySettings::default(), "csrf-token", "");
-        assert!(html.contains("action="/settings/security/form""));
-        assert!(html.contains("name="anti_nuke.ban.per_minute""));
-        assert!(html.contains("name="heat.word_blacklist""));
-        assert!(html.contains("name="quarantine.role_id""));
-        assert!(html.contains("name="csrf" value="csrf-token""));
+        assert!(html.contains(r#"action="/settings/security/form""#));
+        assert!(html.contains(r#"name="anti_nuke.ban.per_minute""#));
+        assert!(html.contains(r#"name="heat.word_blacklist""#));
+        assert!(html.contains(r#"name="quarantine.role_id""#));
+        assert!(html.contains(r#"name="csrf" value="csrf-token""#));
     }
 
     #[test]
