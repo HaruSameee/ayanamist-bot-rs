@@ -2,6 +2,9 @@ pub mod auth;
 pub mod pages;
 pub mod security_form;
 
+#[cfg(test)]
+mod preview;
+
 use crate::Error;
 use crate::config::Config;
 use crate::settings::Settings;
