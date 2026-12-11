@@ -434,9 +434,21 @@ async fn main() -> Result<(), Error> {
         if config.dashboard.enabled || client_id.is_some() {
             match (client_id, client_secret, public_url) {
                 (Some(client_id), Some(client_secret), Some(public_url)) => {
+                    // 短い鍵（空文字を含む）ではセッションの署名を推測・偽造されうる。
+                    // 32バイト未満は使わず、一時的な鍵に切り替えて知らせる。
                     let session_secret = env::var("DASHBOARD_SESSION_SECRET")
                         .map(String::into_bytes)
-                        .unwrap_or_else(|_| {
+                        .ok()
+                        .filter(|secret| {
+                            let long_enough = secret.len() >= 32;
+                            if !long_enough {
+                                tracing::error!(
+                                    "DASHBOARD_SESSION_SECRET が短すぎます（32バイト以上が必要）。設定値は使いません"
+                                );
+                            }
+                            long_enough
+                        })
+                        .unwrap_or_else(|| {
                             use rand::RngCore;
                             let mut buf = vec![0u8; 32];
                             rand::thread_rng().fill_bytes(&mut buf);

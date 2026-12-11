@@ -89,11 +89,7 @@ fn validate_module_json(module: &str, text: &str) -> Result<serde_json::Value, S
         "security" => {
             let parsed: SecuritySettings = serde_json::from_value(value.clone())
                 .map_err(|e| format!("security 設定の検証エラー: {e}"))?;
-            if parsed.join_gate.timeout_secs > 2_419_200 {
-                return Err(
-                    "join_gate.timeout_secs は2419200（28日）以下にしてください".to_string()
-                );
-            }
+            parsed.validate()?;
         }
         "music" => {
             let parsed: crate::music::MusicSettings = serde_json::from_value(value.clone())
