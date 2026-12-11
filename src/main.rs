@@ -55,6 +55,40 @@ async fn log_handler_error(name: &str, result: Result<(), Error>) {
     }
 }
 
+/// フレームワーク全体のエラー処理。
+///
+/// - 起動時の setup 失敗はプロセスを終了する。poise は setup を1回しか
+///   呼ばないため、失敗したまま動き続けると全イベントが `user_data` 待ちで
+///   止まり、何も処理しない「生きているだけの bot」になる。終了すれば
+///   systemd などの監視側が再起動できる。
+/// - コマンドのエラーは実行者に一時メッセージで伝える（以前はログだけで、
+///   利用者には「アプリケーションが応答しませんでした」としか見えなかった）。
+///   内部エラーの文面は利用者に見せず、ログにだけ残す。
+/// - それ以外（引数の解釈失敗・権限不足など）は poise 標準の処理に任せる。
+async fn on_error(err: poise::FrameworkError<'_, Data, Error>) {
+    match err {
+        poise::FrameworkError::Setup { error, .. } => {
+            tracing::error!("起動処理（setup）に失敗したため終了します: {error}");
+            std::process::exit(1);
+        }
+        poise::FrameworkError::Command { error, ctx, .. } => {
+            tracing::error!("コマンド /{} でエラー: {error}", ctx.command().qualified_name);
+            let reply = poise::CreateReply::default()
+                .content("処理中にエラーが発生しました。時間をおいて再度お試しください。")
+                .ephemeral(true)
+                .allowed_mentions(serenity::CreateAllowedMentions::new());
+            if let Err(e) = ctx.send(reply).await {
+                tracing::warn!("エラー通知の送信に失敗: {e}");
+            }
+        }
+        other => {
+            if let Err(e) = poise::builtins::on_error(other).await {
+                tracing::warn!("エラー処理中にさらにエラー: {e}");
+            }
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     // .env は存在しなくてもよい（環境変数が直接設定されていれば起動できる）
@@ -180,11 +214,7 @@ async fn main() -> Result<(), Error> {
 
     let options = poise::FrameworkOptions {
         commands,
-        on_error: |err: poise::FrameworkError<'_, Data, Error>| {
-            Box::pin(async move {
-                tracing::warn!("Global error: {err}");
-            })
-        },
+        on_error: |err: poise::FrameworkError<'_, Data, Error>| Box::pin(on_error(err)),
 
         event_handler: |ctx, event, _framework: poise::FrameworkContext<'_, Data, _>, data| {
             Box::pin(async move {
@@ -228,42 +258,63 @@ async fn main() -> Result<(), Error> {
                 }
 
                 if let serenity::FullEvent::GuildAuditLogEntryCreate { entry, guild_id } = event {
-                    security::nuke::handle_audit_entry(ctx, data, *guild_id, entry).await?;
+                    log_handler_error(
+                        "anti_nuke",
+                        security::nuke::handle_audit_entry(ctx, data, *guild_id, entry).await,
+                    )
+                    .await;
                 }
 
                 if let serenity::FullEvent::GuildMemberUpdate { event, .. } = event
                     && event.guild_id == data.config.guild.guild_id
                 {
                     let settings = security::settings(data);
-                    security::quarantine::enforce_hold(
-                        ctx,
-                        data,
-                        &settings,
-                        event.guild_id,
-                        event.user.id,
-                        &event.roles,
+                    log_handler_error(
+                        "quarantine_hold",
+                        security::quarantine::enforce_hold(
+                            ctx,
+                            data,
+                            &settings,
+                            event.guild_id,
+                            event.user.id,
+                            &event.roles,
+                        )
+                        .await
+                        .map(|_| ()),
                     )
-                    .await?;
+                    .await;
                 }
 
                 if let serenity::FullEvent::GuildMemberRemoval { guild_id, user, .. } = event {
-                    invites::handler::handle_member_remove(ctx, data, *guild_id, user).await?;
+                    log_handler_error(
+                        "invites_remove",
+                        invites::handler::handle_member_remove(ctx, data, *guild_id, user).await,
+                    )
+                    .await;
                 }
 
                 if let serenity::FullEvent::InviteCreate { data: invite } = event {
-                    invites::handler::handle_invite_create(
-                        data,
-                        invite.guild_id,
-                        &invite.code,
-                        invite.inviter.as_ref().map(|u| u.id.get()),
-                        invite.uses as i64,
+                    log_handler_error(
+                        "invite_create",
+                        invites::handler::handle_invite_create(
+                            data,
+                            invite.guild_id,
+                            &invite.code,
+                            invite.inviter.as_ref().map(|u| u.id.get()),
+                            invite.uses as i64,
+                        )
+                        .await,
                     )
-                    .await?;
+                    .await;
                 }
 
                 if let serenity::FullEvent::InviteDelete { data: invite } = event {
-                    invites::handler::handle_invite_delete(data, invite.guild_id, &invite.code)
-                        .await?;
+                    log_handler_error(
+                        "invite_delete",
+                        invites::handler::handle_invite_delete(data, invite.guild_id, &invite.code)
+                            .await,
+                    )
+                    .await;
                 }
 
                 if let serenity::FullEvent::InteractionCreate { interaction } = event
@@ -273,8 +324,20 @@ async fn main() -> Result<(), Error> {
                     let namespace = custom_id.split(':').next().unwrap_or("");
 
                     match namespace {
-                        "captcha" => verify::handler::handle_component(ctx, data, comp).await?,
-                        "proxy" => proxy::handler::handle_component(ctx, data, comp).await?,
+                        "captcha" => {
+                            log_handler_error(
+                                "captcha_component",
+                                verify::handler::handle_component(ctx, data, comp).await,
+                            )
+                            .await
+                        }
+                        "proxy" => {
+                            log_handler_error(
+                                "proxy_component",
+                                proxy::handler::handle_component(ctx, data, comp).await,
+                            )
+                            .await
+                        }
                         _ => {
                             tracing::warn!("unknown component: {}", custom_id);
                         }
@@ -288,7 +351,13 @@ async fn main() -> Result<(), Error> {
                     let namespace = custom_id.split(':').next().unwrap_or("");
 
                     match namespace {
-                        "captcha" => verify::handler::handle_modal(ctx, data, modal).await?,
+                        "captcha" => {
+                            log_handler_error(
+                                "captcha_modal",
+                                verify::handler::handle_modal(ctx, data, modal).await,
+                            )
+                            .await
+                        }
                         _ => {
                             tracing::warn!("unknown modal: {}", custom_id);
                         }
@@ -333,7 +402,12 @@ async fn main() -> Result<(), Error> {
                     settings,
                     invite_cache: invites::InviteCache::default(),
                     security_state: security::SecurityState::default(),
-                    http_client: reqwest::Client::new(),
+                    // 音楽ストリーミング（songbird）用。曲の再生中ずっと読み続けるため
+                    // 全体タイムアウトは付けず、接続確立だけに上限を設ける。
+                    http_client: reqwest::Client::builder()
+                        .connect_timeout(std::time::Duration::from_secs(10))
+                        .build()
+                        .unwrap_or_else(|_| reqwest::Client::new()),
                     music_state: music::MusicState::default(),
                 };
                 invites::handler::init_cache(ctx, &data).await;
