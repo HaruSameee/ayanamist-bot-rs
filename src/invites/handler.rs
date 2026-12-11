@@ -23,6 +23,7 @@ async fn fetch_invites(
                 CachedInvite {
                     inviter_id: inv.inviter.as_ref().map(|u| u.id.get()),
                     uses: inv.uses as i64,
+                    max_uses: i64::from(inv.max_uses),
                 },
             )
         })
@@ -44,6 +45,11 @@ async fn sync_cache(data: &Data, fresh: &[(String, CachedInvite)]) -> Result<(),
         )
         .await?;
     }
+    // 一覧から消えた招待（使い切り・期限切れ・削除）をキャッシュから外す。
+    // 外さないと、いつまでも「消えた招待」の候補に残り続ける。
+    for code in data.invite_cache.retain_fresh(fresh, db::now_unix()) {
+        db::delete_invite_cache(&data.db, &code).await?;
+    }
     Ok(())
 }
 
@@ -58,6 +64,8 @@ pub async fn init_cache(ctx: &serenity::Context, data: &Data) {
                     CachedInvite {
                         inviter_id: row.inviter_id.map(|id| id as u64),
                         uses: row.uses,
+                        // DB には上限を保存していない。直後の API 同期で埋まる。
+                        max_uses: 0,
                     },
                 )
             }));
@@ -135,7 +143,10 @@ pub async fn handle_member_add(
     let mut used: Option<(String, CachedInvite)> = None;
     match fetch_invites(ctx, guild_id).await {
         Ok(fresh) => {
-            used = data.invite_cache.detect_used(&fresh);
+            used = data.invite_cache.detect_used(&fresh, db::now_unix());
+            if let Some((code, _)) = &used {
+                data.invite_cache.forget_deleted(code);
+            }
             if let Err(e) = sync_cache(data, &fresh).await {
                 tracing::warn!("招待キャッシュの同期に失敗: {e}");
             }
@@ -325,12 +336,19 @@ pub async fn handle_invite_create(
     code: &str,
     inviter_id: Option<u64>,
     uses: i64,
+    max_uses: i64,
 ) -> Result<(), Error> {
     if guild_id != Some(data.config.guild.guild_id) {
         return Ok(());
     }
-    data.invite_cache
-        .insert(code.to_string(), CachedInvite { inviter_id, uses });
+    data.invite_cache.insert(
+        code.to_string(),
+        CachedInvite {
+            inviter_id,
+            uses,
+            max_uses,
+        },
+    );
     db::upsert_invite_cache(
         &data.db,
         data.config.guild.guild_id.get() as i64,
@@ -343,7 +361,9 @@ pub async fn handle_invite_create(
     Ok(())
 }
 
-/// 招待が削除されたらキャッシュから消す。
+/// 招待が削除されたらキャッシュから外す。上限まで使われた招待は、
+/// 参加イベントより先に削除イベントが届くことがあるので、しばらく
+/// 「削除済み」として残して参加の判定に使えるようにする。
 pub async fn handle_invite_delete(
     data: &Data,
     guild_id: Option<GuildId>,
@@ -352,7 +372,7 @@ pub async fn handle_invite_delete(
     if guild_id != Some(data.config.guild.guild_id) {
         return Ok(());
     }
-    data.invite_cache.remove(code);
+    data.invite_cache.mark_deleted(code, db::now_unix());
     db::delete_invite_cache(&data.db, code).await?;
     Ok(())
 }
