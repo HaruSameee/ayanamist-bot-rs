@@ -17,6 +17,33 @@ pub async fn handle_member_add(
     let guild_id = member.guild_id;
     let now = db::now_unix();
 
+    // 隔離中に抜けて入り直した人には隔離を付け直す。記録は残っているのに
+    // 何もしないと、退出→再参加だけで隔離から抜けられてしまう
+    // （Hold が無効なら、認証ロールを得た時点で普通に参加できていた）。
+    if settings.quarantine.enabled
+        && security::quarantine::is_quarantined(data, guild_id, member.user.id).await?
+    {
+        match security::quarantine::quarantine_member(
+            ctx,
+            data,
+            guild_id,
+            member,
+            crate::moderation::action::BOT_MODERATOR_ID,
+            "隔離中の再参加",
+        )
+        .await
+        {
+            Ok(()) => tracing::warn!(
+                "隔離中のユーザー {} が再参加したため隔離を付け直しました",
+                member.user.id.get()
+            ),
+            Err(e) => tracing::error!(
+                "再参加したユーザー {} の隔離の付け直しに失敗: {e}",
+                member.user.id.get()
+            ),
+        }
+    }
+
     // レイド検知: ウィンドウ内の参加数を数え、しきい値でレイドモードに入る
     let raid = &settings.join_raid;
     let mut raid_active = data
