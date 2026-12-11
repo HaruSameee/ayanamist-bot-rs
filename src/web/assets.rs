@@ -1,7 +1,7 @@
 //! 管理画面が使う静的ファイル（フォント）。
 //!
 //! 外部のフォント配信に頼らないよう、バイナリに埋め込んで bot 自身が配信する。
-//! M PLUS Rounded 1c は SIL Open Font License 1.1（`assets/fonts/OFL.txt`）。
+//! M PLUS Rounded 1c は SIL Open Font License 1.1（`assets/fonts/OFL-MPLUSRounded1c.txt`）。
 
 use axum::extract::Path;
 use axum::http::{StatusCode, header};
@@ -25,8 +25,8 @@ const FONT_FILES: &[(&str, &[u8], &str)] = &[
         "font/woff2",
     ),
     (
-        "OFL.txt",
-        include_bytes!("../../assets/fonts/OFL.txt"),
+        "OFL-MPLUSRounded1c.txt",
+        include_bytes!("../../assets/fonts/OFL-MPLUSRounded1c.txt"),
         "text/plain; charset=utf-8",
     ),
 ];
@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn license_is_served_and_unknown_names_are_not() {
-        let (body, _) = find("OFL.txt").unwrap();
+        let (body, _) = find("OFL-MPLUSRounded1c.txt").unwrap();
         assert!(
             std::str::from_utf8(body)
                 .unwrap()
