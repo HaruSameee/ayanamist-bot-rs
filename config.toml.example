@@ -20,3 +20,11 @@ path = "data/bot.db"
 enabled = false
 bind = "127.0.0.1:8080"
 # public_url = "https://bot.example.com"
+
+# 鮫の巣の履歴を読むだけの口（任意）。読むのは guild_id のサーバーだけ。
+# 待ち受けはループバック（127.0.0.1 / ::1）か Unix ソケットだけ（readme の「履歴の口」参照）
+[history]
+enabled = false
+# guild_id = 1000000000000000000
+bind = "127.0.0.1:8091"
+# socket = "/run/ayanamist/history.sock"  # 指定すると bind より優先

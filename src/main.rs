@@ -4,6 +4,7 @@ mod config;
 mod db;
 mod events;
 mod greeter;
+mod history;
 mod http;
 mod image;
 mod invites;
@@ -288,6 +289,33 @@ async fn main() -> Result<(), Error> {
                     "Dashboard が有効ですが DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET / 公開URL が不足しています"
                 ),
             }
+        }
+    }
+
+    // 鮫の巣の履歴を読むだけの口（任意）。ループバックか Unix ソケットだけで待ち受ける。
+    if config.history.enabled {
+        match (
+            config.history.guild_id,
+            history::resolve_listen(&config.history),
+        ) {
+            (Some(guild_id), Ok(listen)) => {
+                let state = history::HistoryState::new(
+                    token.clone(),
+                    guild_id.get(),
+                    history::discord::DEFAULT_API_BASE,
+                );
+                tokio::spawn(async move {
+                    if let Err(e) = history::serve(state, listen).await {
+                        tracing::error!("履歴の口が停止しました: {e}");
+                    }
+                });
+            }
+            (None, _) => {
+                tracing::error!(
+                    "history.enabled ですが history.guild_id がないため履歴の口を起動しません"
+                )
+            }
+            (_, Err(e)) => tracing::error!("履歴の口を起動しません: {e}"),
         }
     }
 
