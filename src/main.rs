@@ -47,6 +47,13 @@ pub fn no_ping_reply(content: impl Into<String>) -> poise::CreateReply {
         .allowed_mentions(serenity::CreateAllowedMentions::new())
 }
 
+/// 実行者にだけ見える返信（一時メッセージ）。
+pub fn ephemeral_reply(content: impl Into<String>) -> poise::CreateReply {
+    poise::CreateReply::default()
+        .content(content.into())
+        .ephemeral(true)
+}
+
 /// イベントハンドラのエラーを記録だけして握りつぶす。
 /// `?` で伝播させると、同じイベントの後続ハンドラが実行されなくなるため。
 async fn log_handler_error(name: &str, result: Result<(), Error>) {

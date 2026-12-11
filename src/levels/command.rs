@@ -71,12 +71,8 @@ pub async fn levels(
     )
     .await?;
     if rows.is_empty() {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("まだXPの記録がありません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("まだXPの記録がありません。"))
+            .await?;
         return Ok(());
     }
     let body = rows
@@ -211,12 +207,8 @@ pub async fn levelroles(ctx: Context<'_>) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
     let rows = db::list_level_roles(&ctx.data().db, guild_id.get() as i64).await?;
     if rows.is_empty() {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("レベルロールは設定されていません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("レベルロールは設定されていません。"))
+            .await?;
         return Ok(());
     }
     let body = rows
@@ -240,12 +232,7 @@ pub async fn levelroleadd(
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
     if let Err(message) = crate::roles::check_reward_role(ctx, guild_id, &role).await {
-        ctx.send(
-            poise::CreateReply::default()
-                .content(message)
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply(message)).await?;
         return Ok(());
     }
     db::upsert_level_role(
@@ -278,11 +265,9 @@ pub async fn levelroleremove(
         )))
         .await?;
     } else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("そのロールのレベルロールは設定されていません。")
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "そのロールのレベルロールは設定されていません。",
+        ))
         .await?;
     }
     Ok(())

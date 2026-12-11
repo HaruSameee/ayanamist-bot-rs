@@ -116,12 +116,7 @@ pub async fn guard_target(
     match check_target_hierarchy(ctx, guild_id, target_id).await {
         Ok(()) => Ok(true),
         Err(message) => {
-            ctx.send(
-                poise::CreateReply::default()
-                    .content(message)
-                    .ephemeral(true),
-            )
-            .await?;
+            ctx.send(crate::ephemeral_reply(message)).await?;
             Ok(false)
         }
     }

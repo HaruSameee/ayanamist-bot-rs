@@ -55,12 +55,8 @@ pub async fn leaderboard(
     )
     .await?;
     if rows.is_empty() {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("まだ招待の記録がありません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("まだ招待の記録がありません。"))
+            .await?;
         return Ok(());
     }
     let body = rows
@@ -245,12 +241,8 @@ pub async fn ranks(ctx: Context<'_>) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
     let rows = db::list_invite_ranks(&ctx.data().db, guild_id.get() as i64).await?;
     if rows.is_empty() {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("招待ランクは設定されていません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("招待ランクは設定されていません。"))
+            .await?;
         return Ok(());
     }
     let body = rows
@@ -274,12 +266,7 @@ pub async fn rankadd(
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
     if let Err(message) = crate::roles::check_reward_role(ctx, guild_id, &role).await {
-        ctx.send(
-            poise::CreateReply::default()
-                .content(message)
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply(message)).await?;
         return Ok(());
     }
     db::upsert_invite_rank(
@@ -312,11 +299,9 @@ pub async fn rankremove(
         )))
         .await?;
     } else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("そのロールのランクは設定されていません。")
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "そのロールのランクは設定されていません。",
+        ))
         .await?;
     }
     Ok(())
@@ -331,12 +316,8 @@ pub async fn rankrefresh(
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
     let settings = settings(ctx);
     if !settings.ranks_enabled {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("招待ランクは無効化されています。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("招待ランクは無効化されています。"))
+            .await?;
         return Ok(());
     }
     handler::apply_ranks(

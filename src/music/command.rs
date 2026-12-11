@@ -13,30 +13,20 @@ use std::sync::Arc;
 /// 前提チェック（ギルド内・有効・利用権限）。失敗時は返信して None を返す。
 async fn guard(ctx: Context<'_>) -> Result<Option<(GuildId, MusicSettings)>, Error> {
     let Some(guild_id) = ctx.guild_id() else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("ギルド内でのみ使えます")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("ギルド内でのみ使えます"))
+            .await?;
         return Ok(None);
     };
     let settings = music::settings(ctx.data());
     if !settings.enabled {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("音楽機能は無効化されています。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("音楽機能は無効化されています。"))
+            .await?;
         return Ok(None);
     }
     if !has_access(ctx, &settings).await {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("音楽機能を使う権限がありません（管理者または DJ ロールが必要です）。")
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "音楽機能を使う権限がありません（管理者または DJ ロールが必要です）。",
+        ))
         .await?;
         return Ok(None);
     }
@@ -45,11 +35,9 @@ async fn guard(ctx: Context<'_>) -> Result<Option<(GuildId, MusicSettings)>, Err
     if let Some(bot_channel) = bot_voice_channel(ctx, guild_id)
         && author_voice_channel(ctx, guild_id) != Some(bot_channel)
     {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("bot と同じボイスチャンネルに参加してください。")
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "bot と同じボイスチャンネルに参加してください。",
+        ))
         .await?;
         return Ok(None);
     }
@@ -142,11 +130,9 @@ async fn ensure_joined(
         return Ok(Some(call));
     }
     let Some(channel_id) = author_voice_channel(ctx, guild_id) else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("先にボイスチャンネルへ接続してください。")
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "先にボイスチャンネルへ接続してください。",
+        ))
         .await?;
         return Ok(None);
     };
@@ -168,11 +154,9 @@ async fn ensure_joined(
         Err(e) => {
             tracing::error!("VC への接続に失敗: {e}");
             cleanup_failed_join(&manager, guild_id).await;
-            ctx.send(
-                poise::CreateReply::default()
-                    .content("ボイスチャンネルへの接続に失敗しました。")
-                    .ephemeral(true),
-            )
+            ctx.send(crate::ephemeral_reply(
+                "ボイスチャンネルへの接続に失敗しました。",
+            ))
             .await?;
             Ok(None)
         }
@@ -188,11 +172,9 @@ async fn current_call(
     match manager.and_then(|m| m.get(guild_id)) {
         Some(call) => Ok(Some(call)),
         None => {
-            ctx.send(
-                poise::CreateReply::default()
-                    .content("bot はボイスチャンネルに接続していません。")
-                    .ephemeral(true),
-            )
+            ctx.send(crate::ephemeral_reply(
+                "bot はボイスチャンネルに接続していません。",
+            ))
             .await?;
             Ok(None)
         }
@@ -209,11 +191,9 @@ pub async fn join(ctx: Context<'_>) -> Result<(), Error> {
         return Ok(());
     };
     let Some(channel_id) = author_voice_channel(ctx, guild_id) else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("先にボイスチャンネルへ接続してください。")
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "先にボイスチャンネルへ接続してください。",
+        ))
         .await?;
         return Ok(());
     };
@@ -235,11 +215,9 @@ pub async fn join(ctx: Context<'_>) -> Result<(), Error> {
         Err(e) => {
             tracing::error!("VC への接続に失敗: {e}");
             cleanup_failed_join(&manager, guild_id).await;
-            ctx.send(
-                poise::CreateReply::default()
-                    .content("ボイスチャンネルへの接続に失敗しました。")
-                    .ephemeral(true),
-            )
+            ctx.send(crate::ephemeral_reply(
+                "ボイスチャンネルへの接続に失敗しました。",
+            ))
             .await?;
         }
     }
@@ -257,22 +235,18 @@ pub async fn play(
         return Ok(());
     };
     if query.is_none() && file.is_none() {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("URL / 検索ワード / 添付ファイルのいずれかを指定してください。")
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "URL / 検索ワード / 添付ファイルのいずれかを指定してください。",
+        ))
         .await?;
         return Ok(());
     }
     if let Some(attachment) = &file
         && attachment.size as u64 > music::MAX_ATTACHMENT_BYTES
     {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("添付ファイルが大きすぎます（上限 30MB）。")
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "添付ファイルが大きすぎます（上限 30MB）。",
+        ))
         .await?;
         return Ok(());
     }
@@ -283,11 +257,9 @@ pub async fn play(
         && music::classify_query(query) == QueryKind::Url
         && !music::is_youtube_url(query.trim())
     {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("対応しているのは YouTube の URL だけです。")
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "対応しているのは YouTube の URL だけです。",
+        ))
         .await?;
         return Ok(());
     }
@@ -497,12 +469,8 @@ pub async fn skip(ctx: Context<'_>) -> Result<(), Error> {
             ctx.send(crate::no_ping_reply("⏭ スキップしました")).await?;
         }
         None => {
-            ctx.send(
-                poise::CreateReply::default()
-                    .content("再生中の曲がありません。")
-                    .ephemeral(true),
-            )
-            .await?;
+            ctx.send(crate::ephemeral_reply("再生中の曲がありません。"))
+                .await?;
         }
     }
     Ok(())
@@ -537,11 +505,9 @@ pub async fn leave(ctx: Context<'_>) -> Result<(), Error> {
         return Ok(());
     };
     if manager.get(guild_id).is_none() {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("bot はボイスチャンネルに接続していません。")
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "bot はボイスチャンネルに接続していません。",
+        ))
         .await?;
         return Ok(());
     }
@@ -595,12 +561,7 @@ pub async fn queue(ctx: Context<'_>) -> Result<(), Error> {
         call.queue().current_queue()
     };
     if handles.is_empty() {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("キューは空です。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("キューは空です。")).await?;
         return Ok(());
     }
     let state = &ctx.data().music_state;
@@ -658,12 +619,8 @@ pub async fn nowplaying(ctx: Context<'_>) -> Result<(), Error> {
         call.queue().current()
     };
     let Some(handle) = current else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("再生中の曲がありません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("再生中の曲がありません。"))
+            .await?;
         return Ok(());
     };
     // 参照は値を取り出したらすぐ手放す（この後 await するため）
@@ -740,12 +697,8 @@ pub async fn loop_cmd(ctx: Context<'_>) -> Result<(), Error> {
         call.queue().current()
     };
     let Some(handle) = current else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("再生中の曲がありません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("再生中の曲がありません。"))
+            .await?;
         return Ok(());
     };
     let looping = handle

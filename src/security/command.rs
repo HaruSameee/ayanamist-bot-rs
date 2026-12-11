@@ -22,13 +22,7 @@ pub async fn quarantine(
     #[description = "理由"] reason: Option<String>,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
-    if let Err(message) = crate::roles::check_target_hierarchy(ctx, guild_id, user.user.id).await {
-        ctx.send(
-            poise::CreateReply::default()
-                .content(message)
-                .ephemeral(true),
-        )
-        .await?;
+    if !crate::roles::guard_target(ctx, guild_id, user.user.id).await? {
         return Ok(());
     }
     let data = ctx.data();
@@ -75,25 +69,15 @@ pub async fn unquarantine(
     #[description = "対象ユーザー"] user: serenity::User,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
-    if let Err(message) = crate::roles::check_target_hierarchy(ctx, guild_id, user.id).await {
-        ctx.send(
-            poise::CreateReply::default()
-                .content(message)
-                .ephemeral(true),
-        )
-        .await?;
+    if !crate::roles::guard_target(ctx, guild_id, user.id).await? {
         return Ok(());
     }
     let data = ctx.data();
     let Some(record) =
         db::get_quarantine_record(&data.db, guild_id.get() as i64, user.id.get() as i64).await?
     else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("そのメンバーは隔離されていません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("そのメンバーは隔離されていません。"))
+            .await?;
         return Ok(());
     };
     // 隔離中の相手は隔離ロールしか持たないため、上の階層チェックは素通りする。
@@ -105,23 +89,14 @@ pub async fn unquarantine(
         .map(|id| RoleId::new(*id as u64))
         .collect();
     if let Err(message) = crate::roles::check_restorable_roles(ctx, guild_id, &saved).await {
-        ctx.send(
-            poise::CreateReply::default()
-                .content(message)
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply(message)).await?;
         return Ok(());
     }
     if !security::quarantine::release_member(ctx.serenity_context(), data, guild_id, user.id)
         .await?
     {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("そのメンバーは隔離されていません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("そのメンバーは隔離されていません。"))
+            .await?;
         return Ok(());
     }
     let case = moderation::action::record_case(
@@ -155,12 +130,8 @@ pub async fn quarantined(ctx: Context<'_>) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
     let rows = db::list_quarantine(&ctx.data().db, guild_id.get() as i64).await?;
     if rows.is_empty() {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("隔離中のメンバーはいません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("隔離中のメンバーはいません。"))
+            .await?;
         return Ok(());
     }
     let body = rows
@@ -199,17 +170,13 @@ pub async fn heat(
     let (heat, strikes) = state
         .map(|entry| (entry.heat, entry.strikes))
         .unwrap_or((0.0, 0));
-    ctx.send(
-        poise::CreateReply::default()
-            .content(format!(
-                "<@{}> のヒート: {:.0} / {:.0}（ストライク {}）",
-                target.id.get(),
-                heat,
-                settings.heat.timeout_threshold,
-                strikes
-            ))
-            .ephemeral(true),
-    )
+    ctx.send(crate::ephemeral_reply(format!(
+        "<@{}> のヒート: {:.0} / {:.0}（ストライク {}）",
+        target.id.get(),
+        heat,
+        settings.heat.timeout_threshold,
+        strikes
+    )))
     .await?;
     Ok(())
 }
@@ -368,11 +335,9 @@ pub async fn unlock(
         ))
         .await?;
     } else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("このチャンネルは bot によってロックダウンされていません。")
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "このチャンネルは bot によってロックダウンされていません。",
+        ))
         .await?;
     }
     Ok(())
@@ -433,22 +398,16 @@ pub async fn lockdownjoin(
             .await
             .is_some_and(|member| security::is_nuke_trusted(&settings, &member));
     if !allowed {
-        ctx.send(
-            poise::CreateReply::default()
-                .content(
-                    "参加ロックダウンの設定はオーナーと信頼リストのメンバーだけが変更できます。",
-                )
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "参加ロックダウンの設定はオーナーと信頼リストのメンバーだけが変更できます。",
+        ))
         .await?;
         return Ok(());
     }
     let Some(action) = ModAction::parse(&mode) else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("モードは off / timeout / kick / ban / quarantine のいずれかです。")
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "モードは off / timeout / kick / ban / quarantine のいずれかです。",
+        ))
         .await?;
         return Ok(());
     };
@@ -489,17 +448,13 @@ pub async fn raidstatus(ctx: Context<'_>) -> Result<(), Error> {
         Some(until) if until > now => format!("レイドモード中（<t:{until}:R> まで）"),
         _ => "通常".to_string(),
     };
-    ctx.send(
-        poise::CreateReply::default()
-            .content(format!(
-                "状態: {status}\n直近 {} 分の参加: {} 件（しきい値 {} 件で発動、処分: {}）",
-                settings.join_raid.window_secs / 60,
-                recent,
-                settings.join_raid.join_threshold,
-                settings.join_raid.action.label()
-            ))
-            .ephemeral(true),
-    )
+    ctx.send(crate::ephemeral_reply(format!(
+        "状態: {status}\n直近 {} 分の参加: {} 件（しきい値 {} 件で発動、処分: {}）",
+        settings.join_raid.window_secs / 60,
+        recent,
+        settings.join_raid.join_threshold,
+        settings.join_raid.action.label()
+    )))
     .await?;
     Ok(())
 }

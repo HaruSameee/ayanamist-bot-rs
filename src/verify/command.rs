@@ -51,12 +51,8 @@ async fn is_staff(ctx: Context<'_>) -> Result<bool, Error> {
 #[poise::command(slash_command, guild_only)]
 pub async fn captcha(ctx: Context<'_>) -> Result<(), Error> {
     if !is_staff(ctx).await? {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("権限がありません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("権限がありません。"))
+            .await?;
         return Ok(());
     }
 
