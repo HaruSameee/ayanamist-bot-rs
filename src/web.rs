@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod auth;
 pub mod pages;
 pub mod security_form;
@@ -67,8 +68,7 @@ pub fn percent_encode(text: &str) -> String {
 }
 
 /// 管理画面の共通スタイル。illusion 公式サイト（MUI のダーク配色・紺の背景・
-/// レンガ模様）に寄せている。フォントは外部から読み込まず、端末に
-/// M PLUS Rounded 1c があればそれを、なければシステムフォントを使う。
+/// レンガ模様）に寄せている。フォントは bot が同梱して配信する（[`assets`]）。
 const BASE_CSS: &str = r#"
 :root {
   --bg: #000d1a;
@@ -143,7 +143,7 @@ pub fn layout(title: &str, user_name: &str, body: &str) -> String {
 <meta name="theme-color" content="#000d1a">
 <title>{title} — ayanamist-bot Dashboard</title>
 <style>
-{css}
+{fonts}{css}
 </style>
 </head>
 <body>
@@ -166,6 +166,7 @@ pub fn layout(title: &str, user_name: &str, body: &str) -> String {
         title = esc(title),
         user = esc(user_name),
         body = body,
+        fonts = assets::FONT_FACE_CSS,
         css = BASE_CSS
     )
 }
@@ -181,13 +182,14 @@ pub fn plain_page(title: &str, body: &str) -> String {
 <meta name="theme-color" content="#000d1a">
 <title>{title} — ayanamist-bot Dashboard</title>
 <style>
-{css}
+{fonts}{css}
 </style>
 </head>
 <body class="brick"><main class="plain"><h1>{title}</h1>{body}</main></body>
 </html>"##,
         title = esc(title),
         body = body,
+        fonts = assets::FONT_FACE_CSS,
         css = BASE_CSS
     )
 }
@@ -196,6 +198,7 @@ pub fn plain_page(title: &str, body: &str) -> String {
 pub fn router(state: WebState) -> Router {
     Router::new()
         .route("/", get(pages::home))
+        .route("/assets/fonts/{name}", get(assets::font))
         .route("/auth/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
         .route("/auth/logout", post(auth::logout))

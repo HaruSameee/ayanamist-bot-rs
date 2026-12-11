@@ -28,6 +28,8 @@ cargo run
 
 Dashboard は config.toml の `dashboard.enabled = true` か `DISCORD_CLIENT_ID` の設定がある場合に、`DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `DASHBOARD_PUBLIC_URL` の3つが揃うと有効になる。ログインはスタッフ以上、設定の書き換えはサーバーオーナーまたは ADMINISTRATOR 権限を持つメンバーだけが行える。
 
+Dashboard のフォント（M PLUS Rounded 1c）は `assets/fonts/` にあり、ビルド時にバイナリへ埋め込まれて `/assets/fonts/` から配信される。外部のフォント配信には通信しない。ライセンスは SIL Open Font License 1.1（`assets/fonts/OFL.txt`）。
+
 ### 音楽機能の実行時依存
 
 音楽機能（YouTube 再生）を使う場合、bot の実行環境に以下が必要。
