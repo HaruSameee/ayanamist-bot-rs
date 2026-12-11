@@ -108,6 +108,11 @@ pub async fn addxp(
     #[description = "加減算するXP（マイナス可）"] amount: i64,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    // 自分自身や自分以上の役職のメンバーの値は変えられない
+    // （自分に XP や招待数を足して報酬ロールを得る、を防ぐ）
+    if !crate::roles::guard_target(ctx, guild_id, user.id).await? {
+        return Ok(());
+    }
     let data = ctx.data();
     // レベルアップ判定のため、加算前のXPを控える
     let before = db::get_user_xp(&data.db, guild_id.get() as i64, user.id.get() as i64).await?;
@@ -173,6 +178,11 @@ pub async fn setxp(
     #[description = "設定する総XP"] xp: i64,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    // 自分自身や自分以上の役職のメンバーの値は変えられない
+    // （自分に XP や招待数を足して報酬ロールを得る、を防ぐ）
+    if !crate::roles::guard_target(ctx, guild_id, user.id).await? {
+        return Ok(());
+    }
     let data = ctx.data();
     db::set_user_xp(&data.db, guild_id.get() as i64, user.id.get() as i64, xp).await?;
     handler::apply_level_roles(

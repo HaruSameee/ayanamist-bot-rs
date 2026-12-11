@@ -151,6 +151,11 @@ pub async fn addinvites(
     #[description = "理由"] reason: Option<String>,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    // 自分自身や自分以上の役職のメンバーの値は変えられない
+    // （自分に XP や招待数を足して報酬ロールを得る、を防ぐ）
+    if !crate::roles::guard_target(ctx, guild_id, user.id).await? {
+        return Ok(());
+    }
     db::add_invite_bonus(
         &ctx.data().db,
         guild_id.get() as i64,
@@ -182,6 +187,11 @@ pub async fn removeinvites(
     #[description = "理由"] reason: Option<String>,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    // 自分自身や自分以上の役職のメンバーの値は変えられない
+    // （自分に XP や招待数を足して報酬ロールを得る、を防ぐ）
+    if !crate::roles::guard_target(ctx, guild_id, user.id).await? {
+        return Ok(());
+    }
     db::add_invite_bonus(
         &ctx.data().db,
         guild_id.get() as i64,
@@ -211,6 +221,11 @@ pub async fn resetinvites(
     #[description = "対象ユーザー（省略時は全員）"] user: Option<serenity::User>,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    if let Some(user) = &user
+        && !crate::roles::guard_target(ctx, guild_id, user.id).await?
+    {
+        return Ok(());
+    }
     let deleted = db::reset_invites(
         &ctx.data().db,
         guild_id.get() as i64,

@@ -35,6 +35,30 @@ fn system_footer() -> serenity::CreateEmbedFooter {
 }
 
 /// 認証結果を DB に記録する。失敗しても認証フローは継続する。
+/// 認証ロールを付与する。付与前に「危険な権限を持たない・bot より下」を確認する
+/// （設定ミスや後からの権限変更で、認証だけで管理者権限が渡る事故を防ぐ）。
+async fn grant_verify_role(
+    ctx: &serenity::Context,
+    data: &Data,
+    guild_id: serenity::GuildId,
+    user_id: serenity::UserId,
+) -> Result<(), Error> {
+    let role_id = crate::verify::settings(data).verify_role_id;
+    if role_id == 0 {
+        return Err("認証ロールが未設定です".into());
+    }
+    let role = serenity::RoleId::new(role_id);
+    let grantable = crate::roles::filter_grantable_roles(ctx, guild_id, &[role]).await;
+    if !grantable.contains(&role) {
+        return Err(
+            "認証ロールが付与できない設定です（危険な権限を持つか、bot より上のロール）".into(),
+        );
+    }
+    let member = guild_id.member(ctx, user_id).await?;
+    member.add_role(ctx, role).await?;
+    Ok(())
+}
+
 async fn record_verify_log(data: &Data, user_id: serenity::UserId, result: &'static str) {
     if let Err(err) = db::insert_verify_log(&data.db, user_id.get(), result, db::now_unix()).await {
         tracing::error!("failed to record verify log: {err}");
@@ -219,19 +243,23 @@ pub async fn handle_modal(
             };
             // member 取得とロール付与の2往復がインタラクションの3秒制限を超えうるため先に defer する
             interaction.defer_ephemeral(ctx).await?;
-            let member = guild_id.member(ctx, user_id).await?;
-            member
-                .add_role(
-                    ctx,
-                    serenity::RoleId::new(crate::verify::settings(data).verify_role_id),
-                )
-                .await?;
-
-            let embed = serenity::CreateEmbed::new()
-                .color(COLOR_SEA)
-                .title("✅ 認証成功")
-                .description("ロールを付与しました。")
-                .footer(system_footer());
+            let embed = match grant_verify_role(ctx, data, guild_id, user_id).await {
+                Ok(()) => serenity::CreateEmbed::new()
+                    .color(COLOR_SEA)
+                    .title("✅ 認証成功")
+                    .description("ロールを付与しました。")
+                    .footer(system_footer()),
+                Err(e) => {
+                    // 以前は ? で抜けていたため、正解したのに何の返事も無いまま
+                    // 「考え中…」で止まって見えていた。
+                    tracing::error!("認証ロールの付与に失敗 (user {}): {e}", user_id.get());
+                    serenity::CreateEmbed::new()
+                        .color(COLOR_FAIL)
+                        .title("⚠ ロールを付与できませんでした")
+                        .description("正解でしたが、ロールの付与に失敗しました。スタッフに連絡してください。")
+                        .footer(system_footer())
+                }
+            };
             interaction
                 .create_followup(
                     ctx,

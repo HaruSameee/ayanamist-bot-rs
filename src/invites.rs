@@ -93,23 +93,25 @@ impl InviteCache {
     }
 
     /// 最新の招待一覧とキャッシュを比べ、使われた招待を推定する。
-    /// uses が増えたものが候補で、増分が最大のものを返す。候補がなければ None。
+    /// uses が増えたものが候補で、候補がちょうど1つのときだけそれを返す。
+    ///
+    /// 候補が複数あるときは判定不能（None）とする。以前は増分が最大のものを
+    /// 選んでいたため、bot が見逃していた古い招待（キャッシュに無く、uses が
+    /// 累計値のまま増分扱いになる）に、本当は別の招待で来た参加者を
+    /// 付け替えてしまうことがあった。取り違えるより「不明」の方が害が小さい。
     pub fn detect_used(&self, fresh: &[(String, CachedInvite)]) -> Option<(String, CachedInvite)> {
-        let mut best: Option<(String, CachedInvite, i64)> = None;
-        for (code, invite) in fresh {
+        let mut candidates = fresh.iter().filter(|(code, invite)| {
             let delta = match self.get(code) {
                 Some(cached) => invite.uses - cached.uses,
                 None => invite.uses,
             };
-            if delta > 0
-                && best
-                    .as_ref()
-                    .is_none_or(|(_, _, best_delta)| delta > *best_delta)
-            {
-                best = Some((code.clone(), *invite, delta));
-            }
+            delta > 0
+        });
+        let first = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
         }
-        best.map(|(code, invite, _)| (code, invite))
+        Some((first.0.clone(), first.1))
     }
 }
 
@@ -261,6 +263,25 @@ mod tests {
             },
         )];
         assert_eq!(cache.detect_used(&fresh_new).unwrap().0, "c");
+
+        // 候補が複数（キャッシュに無い古い招待と、本当に使われた招待）なら判定不能
+        let fresh_ambiguous = vec![
+            (
+                "a".to_string(),
+                CachedInvite {
+                    inviter_id: Some(1),
+                    uses: 4,
+                },
+            ),
+            (
+                "old".to_string(),
+                CachedInvite {
+                    inviter_id: Some(7),
+                    uses: 50,
+                },
+            ),
+        ];
+        assert!(cache.detect_used(&fresh_ambiguous).is_none());
     }
 
     #[test]

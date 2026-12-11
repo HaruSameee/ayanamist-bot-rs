@@ -107,6 +107,26 @@ pub async fn check_reward_role(
     Ok(())
 }
 
+/// 階層チェックをして、違反なら理由を実行者にだけ返信する。続けてよければ true。
+pub async fn guard_target(
+    ctx: Context<'_>,
+    guild_id: GuildId,
+    target_id: UserId,
+) -> Result<bool, crate::Error> {
+    match check_target_hierarchy(ctx, guild_id, target_id).await {
+        Ok(()) => Ok(true),
+        Err(message) => {
+            ctx.send(
+                poise::CreateReply::default()
+                    .content(message)
+                    .ephemeral(true),
+            )
+            .await?;
+            Ok(false)
+        }
+    }
+}
+
 /// 復元するロールの階層チェック（隔離解除など）。
 ///
 /// 対象メンバーの「今の」ロールで階層を比べるだけでは、隔離中で隔離ロール
