@@ -388,18 +388,20 @@ pub async fn lockdownjoin(
     #[description = "モード: off / timeout / kick / ban / quarantine"] mode: String,
 ) -> Result<(), Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
-    // セキュリティ設定の変更なので、オーナーかオーナーが指定した信頼リストに限る。
-    // 以前はモデレーター権限だけで変更でき、他の設定（Dashboard）と扱いが違った。
+    // オーナー・信頼リスト・モデレーター（MODERATE_MEMBERS か管理者）が変更できる。
+    // コマンドの既定権限はサーバー側で変えられるため、実行時にもここで確かめる。
     let data = ctx.data();
     let mut settings = security::settings(data);
     let allowed = security::is_owner(ctx.serenity_context(), guild_id, ctx.author().id)
+        || crate::moderation::command::invoker_has(ctx, serenity::Permissions::MODERATE_MEMBERS)
+            .await
         || ctx
             .author_member()
             .await
             .is_some_and(|member| security::is_nuke_trusted(&settings, &member));
     if !allowed {
         ctx.send(crate::ephemeral_reply(
-            "参加ロックダウンの設定はオーナーと信頼リストのメンバーだけが変更できます。",
+            "参加ロックダウンの設定はオーナー・信頼リスト・モデレーターだけが変更できます。",
         ))
         .await?;
         return Ok(());

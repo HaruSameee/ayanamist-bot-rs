@@ -194,7 +194,7 @@ async fn main() -> Result<(), Error> {
         add_mod(security::command::unlock(), channels_perm);
         add_mod(security::command::lockdownall(), channels_perm);
         add_mod(security::command::unlockall(), channels_perm);
-        add_mod(security::command::lockdownjoin(), channels_perm);
+        add_mod(security::command::lockdownjoin(), moderate);
         add_mod(levels::command::addxp(), moderate);
         add_mod(levels::command::setxp(), moderate);
         add_mod(levels::command::levelroleadd(), moderate);

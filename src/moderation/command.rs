@@ -25,7 +25,7 @@ async fn enabled_settings(
 /// 実行者が指定の権限を持つか（インタラクションに含まれる実効権限で判定）。
 /// コマンド自体は MODERATE_MEMBERS で使えるため、キック・BAN を伴う処理では
 /// 別途これで確認する。
-async fn invoker_has(ctx: Context<'_>, permission: serenity::Permissions) -> bool {
+pub(crate) async fn invoker_has(ctx: Context<'_>, permission: serenity::Permissions) -> bool {
     ctx.author_member()
         .await
         .and_then(|member| member.permissions)
