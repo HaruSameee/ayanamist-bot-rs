@@ -102,6 +102,34 @@ fn bot_voice_channel(ctx: Context<'_>, _guild_id: GuildId) -> Option<ChannelId> 
         .and_then(|state| state.channel_id)
 }
 
+/// 実際に接続している Call だけを返す。
+///
+/// songbird は join に失敗しても Call をマネージャーに残す（manager.rs の
+/// join の説明に明記）。残った Call を「接続中」と見なすと、以後の /play が
+/// 無音のまま成功扱いになり、/join も「既に接続しています」と言い続ける。
+/// 接続していない Call は取り除いて None を返す。
+async fn connected_call(
+    manager: &songbird::Songbird,
+    guild_id: GuildId,
+) -> Option<Arc<tokio::sync::Mutex<songbird::Call>>> {
+    let call = manager.get(guild_id)?;
+    let connected = call.lock().await.current_channel().is_some();
+    if connected {
+        return Some(call);
+    }
+    if let Err(e) = manager.remove(guild_id).await {
+        tracing::warn!("未接続の Call の削除に失敗: {e}");
+    }
+    None
+}
+
+/// join に失敗したときの後始末。songbird が残した Call を取り除く。
+async fn cleanup_failed_join(manager: &songbird::Songbird, guild_id: GuildId) {
+    if let Err(e) = manager.remove(guild_id).await {
+        tracing::warn!("接続失敗後の Call の削除に失敗: {e}");
+    }
+}
+
 /// bot がギルドの VC に接続していなければ、実行者の VC へ接続する。
 async fn ensure_joined(
     ctx: Context<'_>,
@@ -110,7 +138,7 @@ async fn ensure_joined(
     let Some(manager) = songbird::get(ctx.serenity_context()).await else {
         return Ok(None);
     };
-    if let Some(call) = manager.get(guild_id) {
+    if let Some(call) = connected_call(&manager, guild_id).await {
         return Ok(Some(call));
     }
     let Some(channel_id) = author_voice_channel(ctx, guild_id) else {
@@ -139,6 +167,7 @@ async fn ensure_joined(
         }
         Err(e) => {
             tracing::error!("VC への接続に失敗: {e}");
+            cleanup_failed_join(&manager, guild_id).await;
             ctx.send(
                 poise::CreateReply::default()
                     .content("ボイスチャンネルへの接続に失敗しました。")
@@ -188,7 +217,7 @@ pub async fn join(ctx: Context<'_>) -> Result<(), Error> {
         .await?;
         return Ok(());
     };
-    if manager.get(guild_id).is_some() {
+    if connected_call(&manager, guild_id).await.is_some() {
         let current = bot_voice_channel(ctx, guild_id).unwrap_or(channel_id);
         ctx.send(crate::no_ping_reply(format!(
             "🔊 既に <#{current}> に接続しています"
@@ -205,6 +234,7 @@ pub async fn join(ctx: Context<'_>) -> Result<(), Error> {
         }
         Err(e) => {
             tracing::error!("VC への接続に失敗: {e}");
+            cleanup_failed_join(&manager, guild_id).await;
             ctx.send(
                 poise::CreateReply::default()
                     .content("ボイスチャンネルへの接続に失敗しました。")
@@ -576,15 +606,19 @@ pub async fn queue(ctx: Context<'_>) -> Result<(), Error> {
     let state = &ctx.data().music_state;
     let mut lines = Vec::new();
     for (index, handle) in handles.iter().enumerate().take(11) {
-        let info = state.track_info.get(&(guild_id.get(), handle.uuid()));
-        let (title, duration, requester) = match &info {
-            Some(info) => (
-                info.title.clone(),
-                music::format_duration(info.duration),
-                info.requester_id,
-            ),
-            None => ("不明なタイトル".to_string(), "--:--".to_string(), 0),
-        };
+        // DashMap の参照は await を跨いで持たない（シャードのロックを握ったまま
+        // 待つことになり、同じシャードへの書き込みがスレッドごと止まる）
+        let (title, duration, requester) = state
+            .track_info
+            .get(&(guild_id.get(), handle.uuid()))
+            .map(|info| {
+                (
+                    info.title.clone(),
+                    music::format_duration(info.duration),
+                    info.requester_id,
+                )
+            })
+            .unwrap_or_else(|| ("不明なタイトル".to_string(), "--:--".to_string(), 0));
         if index == 0 {
             let position = handle
                 .get_info()
@@ -632,15 +666,14 @@ pub async fn nowplaying(ctx: Context<'_>) -> Result<(), Error> {
         .await?;
         return Ok(());
     };
-    let info = ctx
+    // 参照は値を取り出したらすぐ手放す（この後 await するため）
+    let (title, duration, requester) = ctx
         .data()
         .music_state
         .track_info
-        .get(&(guild_id.get(), handle.uuid()));
-    let (title, duration, requester) = match &info {
-        Some(info) => (info.title.clone(), info.duration, info.requester_id),
-        None => ("不明なタイトル".to_string(), None, 0),
-    };
+        .get(&(guild_id.get(), handle.uuid()))
+        .map(|info| (info.title.clone(), info.duration, info.requester_id))
+        .unwrap_or_else(|| ("不明なタイトル".to_string(), None, 0));
     let position = handle
         .get_info()
         .await
