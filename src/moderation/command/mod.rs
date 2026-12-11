@@ -13,7 +13,7 @@ use std::time::Duration;
 async fn enabled_settings(
     ctx: Context<'_>,
 ) -> Result<Option<(GuildId, ModerationSettings)>, Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     let settings: ModerationSettings = ctx.data().settings.module(guild_id.get());
     if !settings.enabled {
         ctx.send(crate::ephemeral_reply(

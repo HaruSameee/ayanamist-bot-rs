@@ -56,6 +56,12 @@ pub fn no_ping_reply(content: impl Into<String>) -> poise::CreateReply {
         .allowed_mentions(serenity::CreateAllowedMentions::new())
 }
 
+/// コマンドを実行したギルドの ID。ギルド外（DM）ならエラーにする。
+/// 各コマンドに `guild_only` が付いているので、通常はここで失敗しない。
+pub(crate) fn require_guild(ctx: Context<'_>) -> Result<serenity::GuildId, Error> {
+    Ok(ctx.guild_id().ok_or("ギルド内でのみ使えます")?)
+}
+
 /// 実行者にだけ見える返信（一時メッセージ）。
 pub fn ephemeral_reply(content: impl Into<String>) -> poise::CreateReply {
     poise::CreateReply::default()

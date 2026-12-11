@@ -19,7 +19,7 @@ pub async fn quarantine(
     #[description = "対象メンバー"] user: serenity::Member,
     #[description = "理由"] reason: Option<String>,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     if !crate::roles::guard_target(ctx, guild_id, user.user.id).await? {
         return Ok(());
     }
@@ -66,7 +66,7 @@ pub async fn unquarantine(
     // Member ではなく User で受ける。サーバーを抜けた相手の隔離記録も解除できるように。
     #[description = "対象ユーザー"] user: serenity::User,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     if !crate::roles::guard_target(ctx, guild_id, user.id).await? {
         return Ok(());
     }
@@ -125,7 +125,7 @@ pub async fn unquarantine(
 /// 隔離中メンバーの一覧を表示する
 #[poise::command(slash_command, guild_only)]
 pub async fn quarantined(ctx: Context<'_>) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     let rows = db::list_quarantine(&ctx.data().db, guild_id.get() as i64).await?;
     if rows.is_empty() {
         ctx.send(crate::ephemeral_reply("隔離中のメンバーはいません。"))
@@ -157,7 +157,7 @@ pub async fn heat(
     ctx: Context<'_>,
     #[description = "対象ユーザー（省略時は自分）"] user: Option<serenity::User>,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     let target = user.as_ref().unwrap_or_else(|| ctx.author());
     let settings = security::settings(ctx.data());
     let state = ctx
@@ -385,7 +385,7 @@ pub async fn lockdownjoin(
     ctx: Context<'_>,
     #[description = "モード: off / timeout / kick / ban / quarantine"] mode: String,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     // オーナー・信頼リスト・モデレーター（MODERATE_MEMBERS か管理者）が変更できる。
     // コマンドの既定権限はサーバー側で変えられるため、実行時にもここで確かめる。
     let data = ctx.data();
@@ -424,7 +424,7 @@ pub async fn lockdownjoin(
 /// レイドモードの状態を表示する
 #[poise::command(slash_command, guild_only)]
 pub async fn raidstatus(ctx: Context<'_>) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     let data = ctx.data();
     let settings = security::settings(data);
     let now = db::now_unix();

@@ -24,7 +24,7 @@ pub async fn invites(
     ctx: Context<'_>,
     #[description = "対象ユーザー（省略時は自分）"] user: Option<serenity::User>,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     let target = user.as_ref().unwrap_or_else(|| ctx.author());
     let counts = db::invite_counts(
         &ctx.data().db,
@@ -43,7 +43,7 @@ pub async fn leaderboard(
     ctx: Context<'_>,
     #[description = "ページ（1始まり）"] page: Option<u32>,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     let page = page.unwrap_or(1).max(1);
     let rows = db::invite_leaderboard(
         &ctx.data().db,
@@ -87,7 +87,7 @@ pub async fn info(
     ctx: Context<'_>,
     #[description = "対象ユーザー（省略時は自分）"] user: Option<serenity::User>,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     let target = user.as_ref().unwrap_or_else(|| ctx.author());
     let data = ctx.data();
     let counts = db::invite_counts(&data.db, guild_id.get() as i64, target.id.get() as i64).await?;
@@ -144,7 +144,7 @@ pub async fn addinvites(
     #[description = "付与する件数"] amount: i64,
     #[description = "理由"] reason: Option<String>,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     // 自分自身や自分以上の役職のメンバーの値は変えられない
     // （自分に XP や招待数を足して報酬ロールを得る、を防ぐ）
     if !crate::roles::guard_target(ctx, guild_id, user.id).await? {
@@ -180,7 +180,7 @@ pub async fn removeinvites(
     #[description = "剥奪する件数"] amount: i64,
     #[description = "理由"] reason: Option<String>,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     // 自分自身や自分以上の役職のメンバーの値は変えられない
     // （自分に XP や招待数を足して報酬ロールを得る、を防ぐ）
     if !crate::roles::guard_target(ctx, guild_id, user.id).await? {
@@ -214,7 +214,7 @@ pub async fn resetinvites(
     ctx: Context<'_>,
     #[description = "対象ユーザー（省略時は全員）"] user: Option<serenity::User>,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     if let Some(user) = &user
         && !crate::roles::guard_target(ctx, guild_id, user.id).await?
     {
@@ -236,7 +236,7 @@ pub async fn resetinvites(
 /// 招待ランクの一覧を表示する
 #[poise::command(slash_command, guild_only)]
 pub async fn ranks(ctx: Context<'_>) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     let rows = db::list_invite_ranks(&ctx.data().db, guild_id.get() as i64).await?;
     if rows.is_empty() {
         ctx.send(crate::ephemeral_reply("招待ランクは設定されていません。"))
@@ -262,7 +262,7 @@ pub async fn rankadd(
     #[description = "付与するロール"] role: serenity::Role,
     #[description = "必要な valid 招待数"] threshold: i64,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     if let Err(message) = crate::roles::check_reward_role(ctx, guild_id, &role).await {
         ctx.send(crate::ephemeral_reply(message)).await?;
         return Ok(());
@@ -289,7 +289,7 @@ pub async fn rankremove(
     ctx: Context<'_>,
     #[description = "対象ロール"] role: serenity::Role,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     if db::delete_invite_rank(&ctx.data().db, guild_id.get() as i64, role.id.get() as i64).await? {
         ctx.send(crate::no_ping_reply(format!(
             "招待ランクを削除しました: <@&{}>",
@@ -311,7 +311,7 @@ pub async fn rankrefresh(
     ctx: Context<'_>,
     #[description = "対象メンバー"] user: serenity::Member,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     let settings = settings(ctx);
     if !settings.ranks_enabled {
         ctx.send(crate::ephemeral_reply("招待ランクは無効化されています。"))
