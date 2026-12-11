@@ -9,7 +9,7 @@ pub async fn rank(
     ctx: Context<'_>,
     #[description = "対象ユーザー（省略時は自分）"] user: Option<serenity::User>,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     // アバターの取得と描画に数秒かかることがあるので先に応答を保留する
     ctx.defer().await?;
     let target = user.as_ref().unwrap_or_else(|| ctx.author());
@@ -61,7 +61,7 @@ pub async fn levels(
     ctx: Context<'_>,
     #[description = "ページ（1始まり）"] page: Option<u32>,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     let page = page.unwrap_or(1).max(1);
     let rows = db::xp_leaderboard(
         &ctx.data().db,
@@ -103,7 +103,7 @@ pub async fn addxp(
     #[description = "対象ユーザー"] user: serenity::User,
     #[description = "加減算するXP（マイナス可）"] amount: i64,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     // 自分自身や自分以上の役職のメンバーの値は変えられない
     // （自分に XP や招待数を足して報酬ロールを得る、を防ぐ）
     if !crate::roles::guard_target(ctx, guild_id, user.id).await? {
@@ -173,7 +173,7 @@ pub async fn setxp(
     #[description = "対象ユーザー"] user: serenity::User,
     #[description = "設定する総XP"] xp: i64,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     // 自分自身や自分以上の役職のメンバーの値は変えられない
     // （自分に XP や招待数を足して報酬ロールを得る、を防ぐ）
     if !crate::roles::guard_target(ctx, guild_id, user.id).await? {
@@ -204,7 +204,7 @@ pub async fn setxp(
 /// レベルロールの一覧を表示する
 #[poise::command(slash_command, guild_only)]
 pub async fn levelroles(ctx: Context<'_>) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     let rows = db::list_level_roles(&ctx.data().db, guild_id.get() as i64).await?;
     if rows.is_empty() {
         ctx.send(crate::ephemeral_reply("レベルロールは設定されていません。"))
@@ -230,7 +230,7 @@ pub async fn levelroleadd(
     #[description = "付与するロール"] role: serenity::Role,
     #[description = "必要なレベル"] level: i64,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     if let Err(message) = crate::roles::check_reward_role(ctx, guild_id, &role).await {
         ctx.send(crate::ephemeral_reply(message)).await?;
         return Ok(());
@@ -257,7 +257,7 @@ pub async fn levelroleremove(
     ctx: Context<'_>,
     #[description = "対象ロール"] role: serenity::Role,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     if db::delete_level_role(&ctx.data().db, guild_id.get() as i64, role.id.get() as i64).await? {
         ctx.send(crate::no_ping_reply(format!(
             "レベルロールを削除しました: <@&{}>",
@@ -279,7 +279,7 @@ pub async fn levelrefresh(
     ctx: Context<'_>,
     #[description = "対象メンバー"] user: serenity::Member,
 ) -> Result<(), Error> {
-    let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
+    let guild_id = crate::require_guild(ctx)?;
     let data = ctx.data();
     let state = db::get_user_xp(&data.db, guild_id.get() as i64, user.user.id.get() as i64).await?;
     handler::apply_level_roles(

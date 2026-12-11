@@ -12,6 +12,10 @@ use uuid::Uuid;
 /// guild_settings 上のモジュール名。
 pub const MODULE: &str = "music";
 
+impl crate::settings::ModuleSettings for MusicSettings {
+    const MODULE: &'static str = MODULE;
+}
+
 /// 添付ファイルのサイズ上限（30MB）。
 pub const MAX_ATTACHMENT_BYTES: u64 = 30 * 1024 * 1024;
 /// 添付ファイルの長さ上限（5分）。
@@ -207,8 +211,7 @@ impl Default for MusicSettings {
 }
 
 pub fn settings(data: &Data) -> MusicSettings {
-    data.settings
-        .get_or_default(data.config.guild.guild_id.get(), MODULE)
+    data.module_settings()
 }
 
 /// 再生中・待機中トラックの表示用情報。songbird のキューはメタデータを

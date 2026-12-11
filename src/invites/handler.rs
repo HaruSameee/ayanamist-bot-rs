@@ -1,12 +1,11 @@
 use crate::db;
-use crate::invites::{self, CachedInvite, InviteSettings, MODULE};
+use crate::invites::{self, CachedInvite, InviteSettings};
 use crate::{Data, Error};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, GuildId, Member, RoleId, User, UserId};
 
 fn settings(data: &Data) -> InviteSettings {
-    data.settings
-        .get_or_default(data.config.guild.guild_id.get(), MODULE)
+    data.module_settings()
 }
 
 /// API から最新の招待一覧を取得する（キャッシュは更新しない）。
@@ -32,7 +31,7 @@ async fn fetch_invites(
 
 /// 招待一覧をキャッシュ（メモリ＋DB）へ反映する。
 async fn sync_cache(data: &Data, fresh: &[(String, CachedInvite)]) -> Result<(), Error> {
-    let guild_id = data.config.guild.guild_id;
+    let guild_id = data.guild_id();
     for (code, invite) in fresh {
         data.invite_cache.insert(code.clone(), *invite);
         db::upsert_invite_cache(
@@ -55,7 +54,7 @@ async fn sync_cache(data: &Data, fresh: &[(String, CachedInvite)]) -> Result<(),
 
 /// 起動時: DB のキャッシュをメモリへ読み、その後 API と同期する（失敗しても続行する）。
 pub async fn init_cache(ctx: &serenity::Context, data: &Data) {
-    let guild_id = data.config.guild.guild_id;
+    let guild_id = data.guild_id();
     match db::load_invite_cache(&data.db, guild_id.get() as i64).await {
         Ok(rows) => {
             data.invite_cache.replace_all(rows.into_iter().map(|row| {
@@ -123,7 +122,7 @@ pub async fn handle_member_add(
     data: &Data,
     member: &Member,
 ) -> Result<(), Error> {
-    if member.guild_id != data.config.guild.guild_id {
+    if !data.is_home_guild(member.guild_id) {
         return Ok(());
     }
     let settings = settings(data);
@@ -273,7 +272,7 @@ pub async fn handle_member_remove(
     guild_id: GuildId,
     user: &User,
 ) -> Result<(), Error> {
-    if guild_id != data.config.guild.guild_id {
+    if !data.is_home_guild(guild_id) {
         return Ok(());
     }
     let settings = settings(data);
@@ -338,7 +337,7 @@ pub async fn handle_invite_create(
     uses: i64,
     max_uses: i64,
 ) -> Result<(), Error> {
-    if guild_id != Some(data.config.guild.guild_id) {
+    if guild_id != Some(data.guild_id()) {
         return Ok(());
     }
     data.invite_cache.insert(
@@ -351,7 +350,7 @@ pub async fn handle_invite_create(
     );
     db::upsert_invite_cache(
         &data.db,
-        data.config.guild.guild_id.get() as i64,
+        data.guild_id().get() as i64,
         code,
         inviter_id.map(|id| id as i64),
         uses,
@@ -369,7 +368,7 @@ pub async fn handle_invite_delete(
     guild_id: Option<GuildId>,
     code: &str,
 ) -> Result<(), Error> {
-    if guild_id != Some(data.config.guild.guild_id) {
+    if guild_id != Some(data.guild_id()) {
         return Ok(());
     }
     data.invite_cache.mark_deleted(code, db::now_unix());

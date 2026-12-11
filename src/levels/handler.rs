@@ -1,6 +1,6 @@
 use crate::db;
 use crate::levels::card::{self, CardData};
-use crate::levels::{self, LevelSettings, MODULE};
+use crate::levels::{self, LevelSettings};
 use crate::{Data, Error};
 use image::RgbaImage;
 use poise::serenity_prelude as serenity;
@@ -8,8 +8,7 @@ use rand::Rng;
 use serenity::{ChannelId, GuildId, Message, RoleId, User, UserId};
 
 pub fn settings(data: &Data) -> LevelSettings {
-    data.settings
-        .get_or_default(data.config.guild.guild_id.get(), MODULE)
+    data.module_settings()
 }
 
 /// XP付与の結果。
@@ -134,7 +133,7 @@ pub async fn announce_level_up(
         match card_png(
             ctx,
             data,
-            data.config.guild.guild_id,
+            data.guild_id(),
             user_id,
             grant.total_xp,
             Some(grant.old_level),
@@ -256,7 +255,7 @@ pub async fn handle_message(
     let Some(guild_id) = msg.guild_id else {
         return Ok(());
     };
-    if guild_id != data.config.guild.guild_id {
+    if !data.is_home_guild(guild_id) {
         return Ok(());
     }
     let settings = settings(data);

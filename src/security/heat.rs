@@ -135,7 +135,7 @@ pub async fn handle_message(
     let Some(guild_id) = msg.guild_id else {
         return Ok(());
     };
-    if guild_id != data.config.guild.guild_id {
+    if !data.is_home_guild(guild_id) {
         return Ok(());
     }
     let settings = security::settings(data);

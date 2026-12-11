@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 /// guild_settings 上のモジュール名。
 pub const MODULE: &str = "verify";
 
+impl crate::settings::ModuleSettings for VerifySettings {
+    const MODULE: &'static str = MODULE;
+}
+
 /// 認証機能の設定。Dashboard の guild_settings で管理し、bot 側もこれを読む。
 /// 未保存なら config.toml の値をフォールバックとして使う。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,7 +37,7 @@ impl Default for VerifySettings {
 
 pub fn settings(data: &Data) -> VerifySettings {
     data.settings
-        .get(data.config.guild.guild_id.get(), MODULE)
+        .get(data.guild_id().get(), MODULE)
         .unwrap_or_else(|| VerifySettings {
             captcha_default_permission: data.config.verify.captcha_default_permission.clone(),
             verify_role_id: data.config.verify.verify_role_id.get(),

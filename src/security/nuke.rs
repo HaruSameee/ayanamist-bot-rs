@@ -27,7 +27,7 @@ pub async fn handle_audit_entry(
     guild_id: GuildId,
     entry: &AuditLogEntry,
 ) -> Result<(), Error> {
-    if guild_id != data.config.guild.guild_id {
+    if !data.is_home_guild(guild_id) {
         return Ok(());
     }
     let settings = security::settings(data);
@@ -59,7 +59,7 @@ pub async fn record_action(
     executor: serenity::UserId,
     kind: &'static str,
 ) -> Result<(), Error> {
-    if guild_id != data.config.guild.guild_id {
+    if !data.is_home_guild(guild_id) {
         return Ok(());
     }
     let settings = security::settings(data);
