@@ -66,48 +66,88 @@ pub fn percent_encode(text: &str) -> String {
     out
 }
 
+/// 管理画面の共通スタイル。illusion 公式サイト（MUI のダーク配色・紺の背景・
+/// レンガ模様）に寄せている。フォントは外部から読み込まず、端末に
+/// M PLUS Rounded 1c があればそれを、なければシステムフォントを使う。
+const BASE_CSS: &str = r#"
+:root {
+  --bg: #000d1a;
+  --paper: rgba(255,255,255,.05);
+  --paper-strong: rgba(255,255,255,.08);
+  --line: rgba(255,255,255,.12);
+  --text: #fff;
+  --text2: rgba(255,255,255,.7);
+  --primary: #90caf9;
+  --primary-hover: #42a5f5;
+  --on-primary: rgba(0,0,0,.87);
+  --error: #f44336;
+  --success: #66bb6a;
+  --gap: rgb(1,2,7);
+  --brick: rgb(6,14,28);
+  --brick-accent: rgb(4,10,28);
+}
+* { box-sizing: border-box; }
+body { font-family: "M PLUS Rounded 1c", system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; min-height: 100vh; line-height: 1.6; }
+.brick { background:
+    linear-gradient(to bottom, var(--bg) 0%, transparent 25%, transparent 75%, var(--bg) 100%),
+    conic-gradient(at 5% 45%, var(--brick) 90deg, transparent 90deg) 0 0 / 40px 40px,
+    conic-gradient(at 5% 45%, var(--brick-accent) 90deg, transparent 90deg) 20px 20px / 40px 40px,
+    var(--gap); }
+header { padding: 18px 20px; display: flex; gap: 6px 18px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+header strong { font-size: 1.15em; letter-spacing: .04em; margin-right: 6px; }
+header a { color: var(--text2); text-decoration: none; padding: 2px 0; border-bottom: 2px solid transparent; }
+header a:hover { color: var(--primary); border-bottom-color: var(--primary); }
+header .user { margin-left: auto; color: var(--text2); font-size: .9em; }
+main { max-width: 960px; margin: 0 auto; padding: 24px 20px 48px; }
+h1 { font-weight: 700; letter-spacing: .02em; }
+h2 { font-size: 1.15em; margin: 0 0 8px; }
+a { color: var(--primary); }
+a:hover { color: var(--primary-hover); }
+table { border-collapse: collapse; width: 100%; margin: 12px 0; background: var(--paper); border-radius: 4px; overflow: hidden; }
+th, td { border-bottom: 1px solid var(--line); padding: 8px 12px; text-align: left; font-size: .95em; }
+th { color: var(--text2); font-weight: 500; background: var(--paper-strong); }
+tr:last-child td { border-bottom: none; }
+.card { background: var(--paper); border: 1px solid var(--line); border-radius: 4px; padding: 16px; margin: 12px 0; box-shadow: 0 2px 1px -1px rgba(0,0,0,.2), 0 1px 1px 0 rgba(0,0,0,.14), 0 1px 3px 0 rgba(0,0,0,.12); }
+textarea { width: 100%; min-height: 320px; background: rgba(0,0,0,.25); color: var(--text); border: 1px solid rgba(255,255,255,.23); border-radius: 4px; padding: 10px; font-family: Kosugi, ui-monospace, monospace; }
+textarea.small { min-height: 90px; }
+input[type=text], input[type=number], select { background: rgba(0,0,0,.25); color: var(--text); border: 1px solid rgba(255,255,255,.23); border-radius: 4px; padding: 6px 10px; font: inherit; }
+textarea:focus, input:focus, select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+button { background: var(--primary); color: var(--on-primary); border: none; border-radius: 4px; padding: 6px 16px; font: inherit; font-weight: 500; letter-spacing: .02em; cursor: pointer; }
+button:hover { background: var(--primary-hover); }
+button.subtle { background: transparent; color: var(--primary); border: 1px solid rgba(144,202,249,.5); }
+button.subtle:hover { background: rgba(144,202,249,.08); border-color: var(--primary); }
+.error { background: rgba(244,67,54,.12); border-left: 4px solid var(--error); padding: 10px 14px; border-radius: 4px; }
+.ok { background: rgba(102,187,106,.12); border-left: 4px solid var(--success); padding: 10px 14px; border-radius: 4px; }
+.muted { color: var(--text2); }
+fieldset { border: 1px solid var(--line); border-radius: 4px; margin: 16px 0; padding: 8px 16px 16px; background: var(--paper); }
+legend { color: var(--text); font-weight: 600; padding: 0 8px; }
+.field { margin: 10px 0; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.field label, .flabel { min-width: 280px; }
+.field input[type=text], .field input[type=number], .field select, .field textarea { flex: 1; min-width: 160px; width: auto; }
+.pair input { width: 90px; }
+label.check { display: block; margin: 10px 0; cursor: pointer; }
+input[type=checkbox] { accent-color: var(--primary); width: 16px; height: 16px; vertical-align: -3px; }
+.plain { max-width: 640px; margin: 0 auto; padding: 80px 20px; text-align: center; }
+a.button { display: inline-block; background: var(--primary); color: var(--on-primary); padding: 10px 24px; border-radius: 4px; text-decoration: none; font-weight: 500; }
+a.button:hover { background: var(--primary-hover); color: var(--on-primary); }
+"#;
+
 /// 共通レイアウト。
 pub fn layout(title: &str, user_name: &str, body: &str) -> String {
     format!(
-        r#"<!DOCTYPE html>
+        r##"<!DOCTYPE html>
 <html lang="ja">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000d1a">
 <title>{title} — ayanamist-bot Dashboard</title>
 <style>
-body {{ font-family: system-ui, sans-serif; background: radial-gradient(600px 300px at 15% -50px, rgba(181,64,74,.25), transparent 70%), radial-gradient(800px 400px at 90% -80px, rgba(143,37,53,.18), transparent 70%), linear-gradient(180deg, #380a15 0%, #22060f 45%, #12030a 100%); background-attachment: fixed; color: #f1e6e8; margin: 0; min-height: 100vh; }}
-header {{ background: rgba(18,3,10,.85); border-bottom: 1px solid #561124; padding: 12px 20px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }}
-header a {{ color: #e0808c; text-decoration: none; }}
-header a:hover {{ text-decoration: underline; }}
-header .user {{ margin-left: auto; color: #c9a3ab; font-size: 0.9em; }}
-main {{ max-width: 960px; margin: 0 auto; padding: 20px; }}
-a {{ color: #e0808c; }}
-table {{ border-collapse: collapse; width: 100%; margin: 12px 0; }}
-th, td {{ border: 1px solid #561124; padding: 6px 10px; text-align: left; font-size: 0.95em; }}
-th {{ background: #380a15; color: #f8ecea; }}
-.card {{ background: rgba(56,10,21,.5); border: 1px solid #561124; border-radius: 10px; padding: 16px; margin: 12px 0; }}
-textarea {{ width: 100%; min-height: 320px; background: #1c040c; color: #f1e6e8; border: 1px solid #721a2b; border-radius: 6px; padding: 10px; font-family: ui-monospace, monospace; }}
-textarea.small {{ min-height: 90px; }}
-input[type=text], input[type=number], select {{ background: #1c040c; color: #f1e6e8; border: 1px solid #721a2b; border-radius: 6px; padding: 6px 10px; }}
-button {{ background: #8f2535; color: #f8ecea; border: none; border-radius: 6px; padding: 8px 16px; cursor: pointer; }}
-button:hover {{ background: #b5404a; }}
-button.subtle {{ background: #380a15; border: 1px solid #561124; }}
-.error {{ background: #721a2b; border-left: 4px solid #f8ecea; padding: 10px 14px; border-radius: 6px; }}
-.ok {{ background: #561124; border-left: 4px solid #e0808c; padding: 10px 14px; border-radius: 6px; }}
-.muted {{ color: #c9a3ab; }}
-fieldset {{ border: 1px solid #561124; border-radius: 10px; margin: 16px 0; padding: 8px 16px 16px; background: rgba(34,6,15,.45); }}
-legend {{ color: #f8ecea; font-weight: 600; padding: 0 8px; }}
-.field {{ margin: 10px 0; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }}
-.field label, .flabel {{ min-width: 280px; }}
-.field input[type=text], .field input[type=number], .field select, .field textarea {{ flex: 1; min-width: 160px; width: auto; }}
-.pair input {{ width: 90px; }}
-label.check {{ display: block; margin: 10px 0; cursor: pointer; }}
-input[type=checkbox] {{ accent-color: #b5404a; width: 16px; height: 16px; vertical-align: -3px; }}
+{css}
 </style>
 </head>
 <body>
-<header>
+<header class="brick">
 <strong>ayanamist-bot</strong>
 <a href="/">ホーム</a>
 <a href="/settings">機能設定</a>
@@ -122,34 +162,33 @@ input[type=checkbox] {{ accent-color: #b5404a; width: 16px; height: 16px; vertic
 {body}
 </main>
 </body>
-</html>"#,
+</html>"##,
         title = esc(title),
         user = esc(user_name),
-        body = body
+        body = body,
+        css = BASE_CSS
     )
 }
 
 /// ログイン前の単独ページ。
 pub fn plain_page(title: &str, body: &str) -> String {
     format!(
-        r#"<!DOCTYPE html>
+        r##"<!DOCTYPE html>
 <html lang="ja">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000d1a">
 <title>{title} — ayanamist-bot Dashboard</title>
 <style>
-body {{ font-family: system-ui, sans-serif; background: radial-gradient(600px 300px at 15% -50px, rgba(181,64,74,.25), transparent 70%), linear-gradient(180deg, #380a15 0%, #22060f 45%, #12030a 100%); background-attachment: fixed; color: #f1e6e8; margin: 0; min-height: 100vh; }}
-main {{ max-width: 640px; margin: 60px auto; padding: 20px; text-align: center; }}
-a.button {{ display: inline-block; background: #8f2535; color: #f8ecea; padding: 12px 24px; border-radius: 8px; text-decoration: none; }}
-a.button:hover {{ background: #b5404a; }}
-.error {{ background: #721a2b; border-left: 4px solid #f8ecea; padding: 10px 14px; border-radius: 6px; }}
+{css}
 </style>
 </head>
-<body><main><h1>{title}</h1>{body}</main></body>
-</html>"#,
+<body class="brick"><main class="plain"><h1>{title}</h1>{body}</main></body>
+</html>"##,
         title = esc(title),
-        body = body
+        body = body,
+        css = BASE_CSS
     )
 }
 
