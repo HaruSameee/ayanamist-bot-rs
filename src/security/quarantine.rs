@@ -53,13 +53,14 @@ pub async fn quarantine_member(
     let role_id = settings
         .quarantine
         .role_id
+        .filter(|id| *id != 0)
         .ok_or("隔離ロールが未設定です（Dashboard で quarantine.role_id を設定してください）")?;
 
     // 二重隔離では保存ロールを上書きしない（解除時の復元先を守る）
-    if db::get_quarantine(&data.db, guild_id.get() as i64, member.user.id.get() as i64)
+    let created = db::get_quarantine(&data.db, guild_id.get() as i64, member.user.id.get() as i64)
         .await?
-        .is_none()
-    {
+        .is_none();
+    if created {
         let managed = managed_role_ids(ctx, guild_id);
         let saved: Vec<i64> = member
             .roles
@@ -82,7 +83,19 @@ pub async fn quarantine_member(
     let managed = managed_role_ids(ctx, guild_id);
     let roles = with_current_managed(&member.roles, &managed, vec![RoleId::new(role_id)]);
     let mut member = member.clone();
-    member.edit(ctx, EditMember::new().roles(roles)).await?;
+    if let Err(e) = member.edit(ctx, EditMember::new().roles(roles)).await {
+        // ロールを付け替えられなかったのに記録だけ残ると、本人は普通に参加できる
+        // まま「隔離中」扱いになる（/quarantined に載り、Hold も誤作動する）。
+        // この呼び出しで作った記録なら消して元に戻す。
+        if created
+            && let Err(del_err) =
+                db::delete_quarantine(&data.db, guild_id.get() as i64, member.user.id.get() as i64)
+                    .await
+        {
+            tracing::error!("隔離失敗後の記録削除にも失敗しました: {del_err}");
+        }
+        return Err(e.into());
+    }
     tracing::info!(
         "隔離: user {} を隔離しました（実行者 {}）",
         member.user.id.get(),
@@ -104,16 +117,30 @@ pub async fn release_member(
         return Ok(false);
     };
     let saved = &record.saved_roles;
+    // メンバー取得は記録を消す前に行う。取得に失敗したまま記録を消すと、
+    // 保存していたロールが失われ、再試行もできなくなる。
+    let mut member = match guild_id.member(ctx, user_id).await {
+        Ok(member) => member,
+        Err(e) if crate::roles::is_not_found(&e) => {
+            // サーバーにいない相手の解除は、記録を消すだけで完了とする。
+            db::delete_quarantine(&data.db, guild_id.get() as i64, user_id.get() as i64).await?;
+            tracing::info!(
+                "隔離解除: user {} はサーバーにいないため記録のみ削除しました",
+                user_id.get()
+            );
+            return Ok(true);
+        }
+        Err(e) => return Err(e.into()),
+    };
     // 先に DB の記録を消す。ロール復元を先にすると、その間に Quarantine Hold が
     // 「まだ隔離中」と判断して付け直してしまう競合がある。Hold は DB 記録を
     // 正とするため、記録を消せば以降は付け直されない。
     db::delete_quarantine(&data.db, guild_id.get() as i64, user_id.get() as i64).await?;
     let managed = managed_role_ids(ctx, guild_id);
-    let mut member = guild_id.member(ctx, user_id).await?;
     let desired: Vec<RoleId> = saved
         .iter()
         .map(|id| *id as u64)
-        .filter(|id| !managed.contains(id))
+        .filter(|id| *id != 0 && !managed.contains(id))
         .map(RoleId::new)
         .collect();
     // 管理ロールは現在持っている分を含めて送る（Discord の挙動差に備える）
@@ -172,7 +199,7 @@ pub async fn enforce_hold(
     if !settings.quarantine.enabled || !settings.quarantine.hold {
         return Ok(false);
     }
-    let Some(role_id) = settings.quarantine.role_id else {
+    let Some(role_id) = settings.quarantine.role_id.filter(|id| *id != 0) else {
         return Ok(false);
     };
     if !is_quarantined(data, guild_id, user_id).await? {
