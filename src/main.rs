@@ -1,4 +1,5 @@
 mod bot;
+mod commands;
 mod config;
 mod db;
 mod events;
@@ -129,98 +130,15 @@ async fn main() -> Result<(), Error> {
         | serenity::GatewayIntents::GUILD_MODERATION
         | serenity::GatewayIntents::GUILD_VOICE_STATES;
 
-    let commands = {
-        let mut commands = vec![
-            bot::command::ping(),
-            proxy::command::proxy(),
-            proxy::command::proxycheck(),
-            pokemon::command::dareda(),
-            madomagi::command::dj(),
-            madomagi::command::sayakais(),
-            invites::command::invites(),
-            invites::command::leaderboard(),
-            invites::command::info(),
-            invites::command::ranks(),
-            levels::command::rank(),
-            levels::command::levels(),
-            levels::command::levelroles(),
-            music::command::join(),
-            music::command::play(),
-            music::command::skip(),
-            music::command::stop(),
-            music::command::leave(),
-            music::command::pause(),
-            music::command::resume(),
-            music::command::queue(),
-            music::command::nowplaying(),
-            music::command::volume(),
-            music::command::loop_cmd(),
-            music::command::shuffle(),
-        ];
-
-        let captcha_perm = serenity::Permissions::from_name(
-            &config
-                .verify
-                .captcha_default_permission
-                .trim()
-                .to_ascii_uppercase(),
-        )
-        .unwrap_or(serenity::Permissions::ADMINISTRATOR);
-        let mut captcha_command = verify::command::captcha();
-
-        captcha_command.default_member_permissions = captcha_perm;
-
-        commands.push(captcha_command);
-
-        let moderate = serenity::Permissions::MODERATE_MEMBERS;
-        let kick_perm = serenity::Permissions::KICK_MEMBERS;
-        let ban_perm = serenity::Permissions::BAN_MEMBERS;
-        let channels_perm = serenity::Permissions::MANAGE_CHANNELS;
-        let mut add_mod = |mut cmd: poise::Command<Data, Error>, perm: serenity::Permissions| {
-            cmd.default_member_permissions = perm;
-            commands.push(cmd);
-        };
-        add_mod(moderation::command::warn(), moderate);
-        add_mod(moderation::command::timeout(), moderate);
-        add_mod(moderation::command::untimeout(), moderate);
-        add_mod(moderation::command::purge(), moderate);
-        add_mod(moderation::command::slowmode(), moderate);
-        add_mod(moderation::command::cases(), moderate);
-        add_mod(moderation::command::caseinfo(), moderate);
-        add_mod(moderation::command::caseedit(), moderate);
-        add_mod(moderation::command::casetoggle(), moderate);
-        add_mod(moderation::command::noteadd(), moderate);
-        add_mod(moderation::command::notes(), moderate);
-        add_mod(moderation::command::notedel(), moderate);
-        add_mod(security::command::quarantine(), moderate);
-        add_mod(security::command::unquarantine(), moderate);
-        add_mod(security::command::quarantined(), moderate);
-        add_mod(security::command::heat(), moderate);
-        add_mod(security::command::raidstatus(), moderate);
-        add_mod(security::command::lockdown(), channels_perm);
-        add_mod(security::command::unlock(), channels_perm);
-        add_mod(security::command::lockdownall(), channels_perm);
-        add_mod(security::command::unlockall(), channels_perm);
-        add_mod(security::command::lockdownjoin(), moderate);
-        add_mod(levels::command::addxp(), moderate);
-        add_mod(levels::command::setxp(), moderate);
-        add_mod(levels::command::levelroleadd(), moderate);
-        add_mod(levels::command::levelroleremove(), moderate);
-        add_mod(levels::command::levelrefresh(), moderate);
-        add_mod(invites::command::addinvites(), moderate);
-        add_mod(invites::command::removeinvites(), moderate);
-        add_mod(invites::command::resetinvites(), moderate);
-        add_mod(invites::command::rankadd(), moderate);
-        add_mod(invites::command::rankremove(), moderate);
-        add_mod(invites::command::rankrefresh(), moderate);
-        add_mod(moderation::command::kick(), kick_perm);
-        add_mod(moderation::command::ban(), ban_perm);
-        add_mod(moderation::command::softban(), ban_perm);
-        add_mod(moderation::command::hackban(), ban_perm);
-        add_mod(moderation::command::unban(), ban_perm);
-
-        commands
-    };
+    let captcha_perm = serenity::Permissions::from_name(
+        &config
+            .verify
+            .captcha_default_permission
+            .trim()
+            .to_ascii_uppercase(),
+    )
+    .unwrap_or(serenity::Permissions::ADMINISTRATOR);
+    let commands = commands::all(captcha_perm);
 
     let options = poise::FrameworkOptions {
         commands,
