@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 /// guild_settings 上のモジュール名。
 pub const MODULE: &str = "moderation";
 
+impl crate::settings::ModuleSettings for ModerationSettings {
+    const MODULE: &'static str = MODULE;
+}
+
 /// 警告ポイント到達時の自動処分。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WarnAction {

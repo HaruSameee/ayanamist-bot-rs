@@ -1,6 +1,6 @@
 use crate::db;
 use crate::levels::card::{self, CardData};
-use crate::levels::{self, LevelSettings, MODULE};
+use crate::levels::{self, LevelSettings};
 use crate::{Data, Error};
 use image::RgbaImage;
 use poise::serenity_prelude as serenity;
@@ -8,8 +8,7 @@ use rand::Rng;
 use serenity::{ChannelId, GuildId, Message, RoleId, User, UserId};
 
 pub fn settings(data: &Data) -> LevelSettings {
-    data.settings
-        .get_or_default(data.config.guild.guild_id.get(), MODULE)
+    data.module_settings()
 }
 
 /// XP付与の結果。

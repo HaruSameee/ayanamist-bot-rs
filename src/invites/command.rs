@@ -1,13 +1,11 @@
 use crate::db;
+use crate::invites::InviteSettings;
 use crate::invites::handler;
-use crate::invites::{InviteSettings, MODULE};
 use crate::{Context, Error};
 use poise::serenity_prelude as serenity;
 
 fn settings(ctx: Context<'_>) -> InviteSettings {
-    ctx.data()
-        .settings
-        .get_or_default(ctx.data().config.guild.guild_id.get(), MODULE)
+    ctx.data().module_settings()
 }
 
 fn counts_embed(user_id: u64, counts: &db::InviteCounts) -> serenity::CreateEmbed {

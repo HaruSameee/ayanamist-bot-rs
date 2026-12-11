@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 /// guild_settings 上のモジュール名。
 pub const MODULE: &str = "levels";
 
+impl crate::settings::ModuleSettings for LevelSettings {
+    const MODULE: &'static str = MODULE;
+}
+
 /// レベル機能の設定。Dashboard の guild_settings で管理する。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

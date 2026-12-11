@@ -7,6 +7,12 @@ use serde::de::DeserializeOwned;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 
+/// 機能ごとの設定の型。モジュール名（guild_settings の module 列）を型に結びつけ、
+/// 呼び出し側で文字列のモジュール名と型の組み合わせを間違えないようにする。
+pub trait ModuleSettings: Serialize + DeserializeOwned + Default {
+    const MODULE: &'static str;
+}
+
 /// 機能ごとの設定（モジュール単位の JSON）を DB に保持し、メモリにキャッシュする。
 ///
 /// 書き込みは DB へ保存してからキャッシュを更新するので、Dashboard からの変更は
@@ -46,6 +52,20 @@ impl Settings {
     /// モジュールの設定を取得する。未設定なら Default を返す。
     pub fn get_or_default<T: DeserializeOwned + Default>(&self, guild_id: u64, module: &str) -> T {
         self.get(guild_id, module).unwrap_or_default()
+    }
+
+    /// 型に結びついたモジュールの設定を取得する。未設定なら Default。
+    pub fn module<T: ModuleSettings>(&self, guild_id: u64) -> T {
+        self.get_or_default(guild_id, T::MODULE)
+    }
+
+    /// 型に結びついたモジュールの設定を保存する。
+    pub async fn set_module<T: ModuleSettings>(
+        &self,
+        guild_id: u64,
+        value: &T,
+    ) -> Result<(), Error> {
+        self.set(guild_id, T::MODULE, value).await
     }
 
     /// 設定を保存し、キャッシュも更新する。
@@ -171,6 +191,41 @@ mod tests {
         };
         settings.set(1, "sample", &value).await.unwrap();
         assert_eq!(settings.get::<Sample>(1, "sample"), Some(value));
+    }
+
+    impl ModuleSettings for Sample {
+        const MODULE: &'static str = "sample";
+    }
+
+    #[tokio::test]
+    async fn module_uses_the_type_module_name() {
+        let settings = test_settings().await;
+        let value = Sample {
+            enabled: true,
+            threshold: 3,
+        };
+        settings.set_module(1, &value).await.unwrap();
+        // 文字列のモジュール名で書いたものと同じ場所に入る
+        assert_eq!(settings.get::<Sample>(1, "sample"), Some(value.clone()));
+        assert_eq!(settings.module::<Sample>(1), value);
+        // 未設定のギルドは Default
+        assert_eq!(settings.module::<Sample>(2), Sample::default());
+    }
+
+    #[test]
+    fn module_names_match_the_dashboard_keys() {
+        // Dashboard と DB の module 列で使っている名前から変わっていないこと
+        use crate::settings::ModuleSettings as M;
+        assert_eq!(<crate::greeter::GreeterSettings as M>::MODULE, "greeter");
+        assert_eq!(<crate::levels::LevelSettings as M>::MODULE, "levels");
+        assert_eq!(
+            <crate::moderation::ModerationSettings as M>::MODULE,
+            "moderation"
+        );
+        assert_eq!(<crate::invites::InviteSettings as M>::MODULE, "invites");
+        assert_eq!(<crate::security::SecuritySettings as M>::MODULE, "security");
+        assert_eq!(<crate::verify::VerifySettings as M>::MODULE, "verify");
+        assert_eq!(<crate::music::MusicSettings as M>::MODULE, "music");
     }
 
     #[tokio::test]

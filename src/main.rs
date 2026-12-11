@@ -40,6 +40,13 @@ struct Data {
     music_state: music::MusicState,
 }
 
+impl Data {
+    /// 設定した単一ギルドのモジュール設定を取得する（未設定なら Default）。
+    fn module_settings<T: settings::ModuleSettings>(&self) -> T {
+        self.settings.module(self.config.guild.guild_id.get())
+    }
+}
+
 /// メンションを「表示だけ」にして通知を飛ばさない返信を作る。
 /// bot の投稿でユーザーを呼び出す必要はない、という運用方針。
 pub fn no_ping_reply(content: impl Into<String>) -> poise::CreateReply {

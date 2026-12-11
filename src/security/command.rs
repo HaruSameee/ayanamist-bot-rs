@@ -1,6 +1,6 @@
 use crate::db;
 use crate::moderation::{self, ModerationSettings};
-use crate::security::{self, MODULE, ModAction};
+use crate::security::{self, ModAction};
 use crate::{Context, Error};
 use poise::serenity_prelude as serenity;
 use serenity::{
@@ -9,9 +9,7 @@ use serenity::{
 };
 
 fn moderation_settings(ctx: Context<'_>) -> ModerationSettings {
-    ctx.data()
-        .settings
-        .get_or_default(ctx.data().config.guild.guild_id.get(), moderation::MODULE)
+    ctx.data().module_settings()
 }
 
 /// メンバーを隔離する（ロールを保存して隔離ロールだけに付け替える）
@@ -414,7 +412,7 @@ pub async fn lockdownjoin(
         return Ok(());
     };
     settings.join_lockdown = action;
-    data.settings.set(guild_id.get(), MODULE, &settings).await?;
+    data.settings.set_module(guild_id.get(), &settings).await?;
     ctx.say(format!(
         "参加ロックダウンを「{}」に設定しました",
         action.label()

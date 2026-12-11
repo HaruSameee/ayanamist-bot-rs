@@ -232,8 +232,7 @@ pub async fn settings_edit(
     }
     if module == "security" {
         // security は JSON ではなくフォームで編集する
-        let settings: crate::security::SecuritySettings =
-            state.settings.get_or_default(state.guild_id(), "security");
+        let settings: crate::security::SecuritySettings = state.settings.module(state.guild_id());
         let mut notice = String::new();
         if query.saved.is_some() {
             notice.push_str("<p class=\"ok\">保存しました。bot へ即時反映されます。</p>");
@@ -259,8 +258,7 @@ pub async fn settings_save_security_form(
         Ok(user) => user,
         Err(resp) => return resp,
     };
-    let current: crate::security::SecuritySettings =
-        state.settings.get_or_default(state.guild_id(), "security");
+    let current: crate::security::SecuritySettings = state.settings.module(state.guild_id());
     let csrf = map.get("csrf").cloned().unwrap_or_default();
     if !auth::csrf_valid(&state, &user, &csrf) {
         let notice =

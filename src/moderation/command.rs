@@ -1,6 +1,6 @@
 use crate::db;
+use crate::moderation::ModerationSettings;
 use crate::moderation::action;
-use crate::moderation::{MODULE, ModerationSettings};
 use crate::{Context, Error};
 use poise::serenity_prelude as serenity;
 use serenity::{GuildId, UserId};
@@ -11,7 +11,7 @@ async fn enabled_settings(
     ctx: Context<'_>,
 ) -> Result<Option<(GuildId, ModerationSettings)>, Error> {
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
-    let settings: ModerationSettings = ctx.data().settings.get_or_default(guild_id.get(), MODULE);
+    let settings: ModerationSettings = ctx.data().settings.module(guild_id.get());
     if !settings.enabled {
         ctx.send(crate::ephemeral_reply(
             "モデレーション機能は無効化されています。",

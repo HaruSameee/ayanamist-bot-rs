@@ -16,6 +16,10 @@ use std::sync::Arc;
 /// guild_settings 上のモジュール名。
 pub const MODULE: &str = "security";
 
+impl crate::settings::ModuleSettings for SecuritySettings {
+    const MODULE: &'static str = MODULE;
+}
+
 /// 自動処分の種類（Join Gate / Raid / Lockdown の共通指定）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -401,8 +405,7 @@ impl SecuritySettings {
 }
 
 pub fn settings(data: &Data) -> SecuritySettings {
-    data.settings
-        .get_or_default(data.config.guild.guild_id.get(), MODULE)
+    data.module_settings()
 }
 
 /// セキュリティログの送信先（未設定ならモデレーションのログ先）。
@@ -411,9 +414,7 @@ pub fn log_channel_id(data: &Data) -> Option<u64> {
     if security.log_channel_id.is_some() {
         return security.log_channel_id;
     }
-    let moderation: moderation::ModerationSettings = data
-        .settings
-        .get_or_default(data.config.guild.guild_id.get(), moderation::MODULE);
+    let moderation: moderation::ModerationSettings = data.module_settings();
     moderation.log_channel_id
 }
 

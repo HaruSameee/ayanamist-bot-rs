@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 /// guild_settings 上のモジュール名。
 pub const MODULE: &str = "greeter";
 
+impl crate::settings::ModuleSettings for GreeterSettings {
+    const MODULE: &'static str = MODULE;
+}
+
 /// 参加ログ機能の設定。Dashboard の guild_settings で管理し、bot 側もこれを読む。
 /// 未保存なら config.toml の値をフォールバックとして使う。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

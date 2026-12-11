@@ -1,12 +1,11 @@
 use crate::db;
-use crate::invites::{self, CachedInvite, InviteSettings, MODULE};
+use crate::invites::{self, CachedInvite, InviteSettings};
 use crate::{Data, Error};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, GuildId, Member, RoleId, User, UserId};
 
 fn settings(data: &Data) -> InviteSettings {
-    data.settings
-        .get_or_default(data.config.guild.guild_id.get(), MODULE)
+    data.module_settings()
 }
 
 /// API から最新の招待一覧を取得する（キャッシュは更新しない）。

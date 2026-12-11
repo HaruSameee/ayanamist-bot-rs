@@ -10,6 +10,10 @@ use std::sync::Arc;
 /// guild_settings 上のモジュール名。
 pub const MODULE: &str = "invites";
 
+impl crate::settings::ModuleSettings for InviteSettings {
+    const MODULE: &'static str = MODULE;
+}
+
 /// 招待機能の設定。Dashboard の guild_settings で管理する。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
