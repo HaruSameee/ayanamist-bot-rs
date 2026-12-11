@@ -73,8 +73,15 @@ fn validate_module_json(module: &str, text: &str) -> Result<serde_json::Value, S
             }
         }
         "invites" => {
-            serde_json::from_value::<InviteSettings>(value.clone())
+            let parsed: InviteSettings = serde_json::from_value(value.clone())
                 .map_err(|e| format!("invites 設定の検証エラー: {e}"))?;
+            // ID 0 のまま保存すると、参加・退出のたびに ChannelId::new(0) で panic する。
+            if parsed.join_log_channel_id == Some(0) || parsed.leave_log_channel_id == Some(0) {
+                return Err(
+                    "join_log_channel_id / leave_log_channel_id に 0 は指定できません（無効にするなら null）"
+                        .to_string(),
+                );
+            }
         }
         "levels" => {
             let parsed: LevelSettings = serde_json::from_value(value.clone())
@@ -738,4 +745,17 @@ pub async fn quarantine_page(State(state): State<WebState>, headers: HeaderMap) 
         )
     };
     Html(web::layout("隔離中メンバー", &user.name, &body)).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_module_json;
+
+    #[test]
+    fn invites_rejects_zero_channel_ids() {
+        assert!(validate_module_json("invites", r#"{"join_log_channel_id": 0}"#).is_err());
+        assert!(validate_module_json("invites", r#"{"leave_log_channel_id": 0}"#).is_err());
+        assert!(validate_module_json("invites", r#"{"join_log_channel_id": 123}"#).is_ok());
+        assert!(validate_module_json("invites", r#"{"join_log_channel_id": null}"#).is_ok());
+    }
 }
