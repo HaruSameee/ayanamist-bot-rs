@@ -1,6 +1,7 @@
 mod bot;
 mod config;
 mod db;
+mod events;
 mod greeter;
 mod http;
 mod image;
@@ -52,14 +53,6 @@ pub fn ephemeral_reply(content: impl Into<String>) -> poise::CreateReply {
     poise::CreateReply::default()
         .content(content.into())
         .ephemeral(true)
-}
-
-/// イベントハンドラのエラーを記録だけして握りつぶす。
-/// `?` で伝播させると、同じイベントの後続ハンドラが実行されなくなるため。
-async fn log_handler_error(name: &str, result: Result<(), Error>) {
-    if let Err(e) = result {
-        tracing::error!("{name} ハンドラでエラー: {e}");
-    }
 }
 
 /// フレームワーク全体のエラー処理。
@@ -228,151 +221,7 @@ async fn main() -> Result<(), Error> {
 
         event_handler: |ctx, event, _framework: poise::FrameworkContext<'_, Data, _>, data| {
             Box::pin(async move {
-                // ハンドラ同士はエラーを伝播させない: 1つの失敗で後続
-                // （特にセキュリティ系）が飛ぶのを防ぐ。セキュリティ系を先に実行する。
-                if let serenity::FullEvent::Message { new_message } = event {
-                    log_handler_error(
-                        "heat",
-                        security::heat::handle_message(ctx, data, new_message).await,
-                    )
-                    .await;
-                    log_handler_error(
-                        "levels",
-                        levels::handler::handle_message(ctx, data, new_message).await,
-                    )
-                    .await;
-                }
-
-                if let serenity::FullEvent::VoiceStateUpdate { new, .. } = event
-                    && let Err(e) = music::handler::handle_voice_state_update(ctx, data, new).await
-                {
-                    tracing::error!("music ハンドラでエラー: {e}");
-                }
-
-                if let serenity::FullEvent::GuildMemberAddition { new_member } = event {
-                    log_handler_error(
-                        "join",
-                        security::join::handle_member_add(ctx, data, new_member).await,
-                    )
-                    .await;
-                    log_handler_error(
-                        "invites",
-                        invites::handler::handle_member_add(ctx, data, new_member).await,
-                    )
-                    .await;
-                    log_handler_error(
-                        "greeter",
-                        greeter::handler::handle_member_add(ctx, data, new_member).await,
-                    )
-                    .await;
-                }
-
-                if let serenity::FullEvent::GuildAuditLogEntryCreate { entry, guild_id } = event {
-                    log_handler_error(
-                        "anti_nuke",
-                        security::nuke::handle_audit_entry(ctx, data, *guild_id, entry).await,
-                    )
-                    .await;
-                }
-
-                if let serenity::FullEvent::GuildMemberUpdate { event, .. } = event
-                    && event.guild_id == data.config.guild.guild_id
-                {
-                    let settings = security::settings(data);
-                    log_handler_error(
-                        "quarantine_hold",
-                        security::quarantine::enforce_hold(
-                            ctx,
-                            data,
-                            &settings,
-                            event.guild_id,
-                            event.user.id,
-                            &event.roles,
-                        )
-                        .await
-                        .map(|_| ()),
-                    )
-                    .await;
-                }
-
-                if let serenity::FullEvent::GuildMemberRemoval { guild_id, user, .. } = event {
-                    log_handler_error(
-                        "invites_remove",
-                        invites::handler::handle_member_remove(ctx, data, *guild_id, user).await,
-                    )
-                    .await;
-                }
-
-                if let serenity::FullEvent::InviteCreate { data: invite } = event {
-                    log_handler_error(
-                        "invite_create",
-                        invites::handler::handle_invite_create(
-                            data,
-                            invite.guild_id,
-                            &invite.code,
-                            invite.inviter.as_ref().map(|u| u.id.get()),
-                            invite.uses as i64,
-                        )
-                        .await,
-                    )
-                    .await;
-                }
-
-                if let serenity::FullEvent::InviteDelete { data: invite } = event {
-                    log_handler_error(
-                        "invite_delete",
-                        invites::handler::handle_invite_delete(data, invite.guild_id, &invite.code)
-                            .await,
-                    )
-                    .await;
-                }
-
-                if let serenity::FullEvent::InteractionCreate { interaction } = event
-                    && let serenity::Interaction::Component(comp) = interaction
-                {
-                    let custom_id = comp.data.custom_id.as_str();
-                    let namespace = custom_id.split(':').next().unwrap_or("");
-
-                    match namespace {
-                        "captcha" => {
-                            log_handler_error(
-                                "captcha_component",
-                                verify::handler::handle_component(ctx, data, comp).await,
-                            )
-                            .await
-                        }
-                        "proxy" => {
-                            log_handler_error(
-                                "proxy_component",
-                                proxy::handler::handle_component(ctx, data, comp).await,
-                            )
-                            .await
-                        }
-                        _ => {
-                            tracing::warn!("unknown component: {}", custom_id);
-                        }
-                    }
-                }
-
-                if let serenity::FullEvent::InteractionCreate { interaction } = event
-                    && let serenity::Interaction::Modal(modal) = interaction
-                {
-                    let custom_id = modal.data.custom_id.as_str();
-                    let namespace = custom_id.split(':').next().unwrap_or("");
-
-                    match namespace {
-                        "captcha" => {
-                            log_handler_error(
-                                "captcha_modal",
-                                verify::handler::handle_modal(ctx, data, modal).await,
-                            )
-                            .await
-                        }
-                        _ => {
-                            tracing::warn!("unknown modal: {}", custom_id);
-                        }
-                    }
-                }
+                events::dispatch(ctx, event, data).await;
                 Ok(())
             })
         },
