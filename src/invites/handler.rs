@@ -129,7 +129,7 @@ pub async fn handle_member_add(
 
     // 帰属処理を直列化する。同時参加があると招待一覧の差分（uses の増分）を
     // 取り違えて別人の招待に付け替えてしまうため。
-    let _join_guard = data.invite_cache.join_lock.lock().await;
+    let join_guard = data.invite_cache.join_lock.lock().await;
 
     // 使われた招待の推定（取得に失敗したら「不明」として続行）
     let mut used: Option<(String, CachedInvite)> = None;
@@ -157,6 +157,12 @@ pub async fn handle_member_add(
         member.user.id.get(),
     );
 
+    // 初参加かどうか（招待 XP は初参加のときだけ付与する）。以前は退出と
+    // 再参加を繰り返すたびに招待者へ XP が入り、XP を稼げてしまっていた。
+    let first_join = db::member_invited_by(&data.db, member.user.id.get() as i64)
+        .await?
+        .is_none();
+
     db::record_member_invite(
         &data.db,
         guild_id.get() as i64,
@@ -167,6 +173,10 @@ pub async fn handle_member_add(
         joined_at,
     )
     .await?;
+    // 帰属の記録が済んだらロックを外す。以降のロール付与・XP・ログ投稿は
+    // 遅い API 呼び出しを含むため、持ったままだと参加が集中したときに
+    // 後続の参加処理がすべて待たされる（レイド時に詰まる）。
+    drop(join_guard);
 
     if let Some(inviter_id) = inviter_id
         && settings.ranks_enabled
@@ -177,7 +187,10 @@ pub async fn handle_member_add(
     }
 
     // レベル: 有効な招待なら招待者へXPを付与する
-    if !fake && let Some(inviter_id) = inviter_id {
+    if !fake
+        && first_join
+        && let Some(inviter_id) = inviter_id
+    {
         let amount = crate::levels::handler::settings(data).invite_xp;
         match crate::levels::handler::grant_xp(ctx, data, guild_id, UserId::new(inviter_id), amount)
             .await

@@ -572,20 +572,19 @@ pub async fn mark_member_left(
     member_id: i64,
     left_at: i64,
 ) -> Result<Option<(Option<i64>, Option<String>, bool)>, Error> {
+    // 読み取りと更新を1文で行う。2文に分けると、その間に同じ人の再参加が
+    // 記録された場合に、再参加後の行へ退出時刻を書いてしまう。
     let row = sqlx::query(
-        "SELECT inviter_id, code, fake FROM member_invite WHERE member_id = ?1 AND left_at IS NULL",
+        "UPDATE member_invite SET left_at = ?2 WHERE member_id = ?1 AND left_at IS NULL \
+         RETURNING inviter_id, code, fake",
     )
     .bind(member_id)
+    .bind(left_at)
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else {
         return Ok(None);
     };
-    sqlx::query("UPDATE member_invite SET left_at = ?2 WHERE member_id = ?1")
-        .bind(member_id)
-        .bind(left_at)
-        .execute(pool)
-        .await?;
     Ok(Some((
         row.try_get("inviter_id")?,
         row.try_get("code")?,
@@ -908,6 +907,40 @@ pub async fn add_user_xp(
     .fetch_one(pool)
     .await?;
     Ok(row.try_get("xp")?)
+}
+
+/// 発言 XP を加算する。前回の加算からクールダウンが過ぎているときだけ加算し、
+/// 新しい合計を返す。クールダウン中なら None。
+///
+/// 判定と加算を1つの文で行う。以前は読み取り→判定→加算が別々だったため、
+/// 連投した複数のメッセージが同時に判定を通り、クールダウンを無視して
+/// XP が重複加算されていた。
+pub async fn add_message_xp(
+    pool: &SqlitePool,
+    guild_id: i64,
+    user_id: i64,
+    amount: i64,
+    now: i64,
+    cooldown_secs: i64,
+) -> Result<Option<i64>, Error> {
+    let row = sqlx::query(
+        "INSERT INTO user_xp (guild_id, user_id, xp, last_message_at) VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT (guild_id, user_id) DO UPDATE SET xp = xp + excluded.xp, \
+           last_message_at = excluded.last_message_at \
+         WHERE user_xp.last_message_at <= ?4 - ?5 \
+         RETURNING xp",
+    )
+    .bind(guild_id)
+    .bind(user_id)
+    .bind(amount)
+    .bind(now)
+    .bind(cooldown_secs.max(0))
+    .fetch_optional(pool)
+    .await?;
+    Ok(match row {
+        Some(row) => Some(row.try_get("xp")?),
+        None => None,
+    })
 }
 
 /// XP を絶対値で設定する。
@@ -1701,6 +1734,27 @@ mod tests {
 
         set_user_xp(&pool, 1, 10, 5).await.unwrap();
         assert_eq!(get_user_xp(&pool, 1, 10).await.unwrap().xp, 5);
+
+        // 発言 XP: クールダウン中は加算されない
+        assert_eq!(
+            add_message_xp(&pool, 1, 10, 10, 1030, 60).await.unwrap(),
+            None
+        );
+        assert_eq!(get_user_xp(&pool, 1, 10).await.unwrap().xp, 5);
+        assert_eq!(
+            add_message_xp(&pool, 1, 10, 10, 1060, 60).await.unwrap(),
+            Some(15)
+        );
+        // 同じ時刻の2通目は弾かれる（同時に届いた連投の重複加算を防ぐ）
+        assert_eq!(
+            add_message_xp(&pool, 1, 10, 10, 1060, 60).await.unwrap(),
+            None
+        );
+        // 初めての発言は行が無くても加算される
+        assert_eq!(
+            add_message_xp(&pool, 1, 99, 7, 2000, 60).await.unwrap(),
+            Some(7)
+        );
         // 他ギルドには影響しない
         assert_eq!(get_user_xp(&pool, 2, 10).await.unwrap().xp, 0);
     }

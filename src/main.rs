@@ -1,6 +1,7 @@
 mod bot;
 mod config;
 mod db;
+mod events;
 mod greeter;
 mod http;
 mod image;
@@ -47,11 +48,47 @@ pub fn no_ping_reply(content: impl Into<String>) -> poise::CreateReply {
         .allowed_mentions(serenity::CreateAllowedMentions::new())
 }
 
-/// イベントハンドラのエラーを記録だけして握りつぶす。
-/// `?` で伝播させると、同じイベントの後続ハンドラが実行されなくなるため。
-async fn log_handler_error(name: &str, result: Result<(), Error>) {
-    if let Err(e) = result {
-        tracing::error!("{name} ハンドラでエラー: {e}");
+/// 実行者にだけ見える返信（一時メッセージ）。
+pub fn ephemeral_reply(content: impl Into<String>) -> poise::CreateReply {
+    poise::CreateReply::default()
+        .content(content.into())
+        .ephemeral(true)
+}
+
+/// フレームワーク全体のエラー処理。
+///
+/// - 起動時の setup 失敗はプロセスを終了する。poise は setup を1回しか
+///   呼ばないため、失敗したまま動き続けると全イベントが `user_data` 待ちで
+///   止まり、何も処理しない「生きているだけの bot」になる。終了すれば
+///   systemd などの監視側が再起動できる。
+/// - コマンドのエラーは実行者に一時メッセージで伝える（以前はログだけで、
+///   利用者には「アプリケーションが応答しませんでした」としか見えなかった）。
+///   内部エラーの文面は利用者に見せず、ログにだけ残す。
+/// - それ以外（引数の解釈失敗・権限不足など）は poise 標準の処理に任せる。
+async fn on_error(err: poise::FrameworkError<'_, Data, Error>) {
+    match err {
+        poise::FrameworkError::Setup { error, .. } => {
+            tracing::error!("起動処理（setup）に失敗したため終了します: {error}");
+            std::process::exit(1);
+        }
+        poise::FrameworkError::Command { error, ctx, .. } => {
+            tracing::error!(
+                "コマンド /{} でエラー: {error}",
+                ctx.command().qualified_name
+            );
+            let reply = poise::CreateReply::default()
+                .content("処理中にエラーが発生しました。時間をおいて再度お試しください。")
+                .ephemeral(true)
+                .allowed_mentions(serenity::CreateAllowedMentions::new());
+            if let Err(e) = ctx.send(reply).await {
+                tracing::warn!("エラー通知の送信に失敗: {e}");
+            }
+        }
+        other => {
+            if let Err(e) = poise::builtins::on_error(other).await {
+                tracing::warn!("エラー処理中にさらにエラー: {e}");
+            }
+        }
     }
 }
 
@@ -157,7 +194,7 @@ async fn main() -> Result<(), Error> {
         add_mod(security::command::unlock(), channels_perm);
         add_mod(security::command::lockdownall(), channels_perm);
         add_mod(security::command::unlockall(), channels_perm);
-        add_mod(security::command::lockdownjoin(), channels_perm);
+        add_mod(security::command::lockdownjoin(), moderate);
         add_mod(levels::command::addxp(), moderate);
         add_mod(levels::command::setxp(), moderate);
         add_mod(levels::command::levelroleadd(), moderate);
@@ -180,120 +217,11 @@ async fn main() -> Result<(), Error> {
 
     let options = poise::FrameworkOptions {
         commands,
-        on_error: |err: poise::FrameworkError<'_, Data, Error>| {
-            Box::pin(async move {
-                tracing::warn!("Global error: {err}");
-            })
-        },
+        on_error: |err: poise::FrameworkError<'_, Data, Error>| Box::pin(on_error(err)),
 
         event_handler: |ctx, event, _framework: poise::FrameworkContext<'_, Data, _>, data| {
             Box::pin(async move {
-                // ハンドラ同士はエラーを伝播させない: 1つの失敗で後続
-                // （特にセキュリティ系）が飛ぶのを防ぐ。セキュリティ系を先に実行する。
-                if let serenity::FullEvent::Message { new_message } = event {
-                    log_handler_error(
-                        "heat",
-                        security::heat::handle_message(ctx, data, new_message).await,
-                    )
-                    .await;
-                    log_handler_error(
-                        "levels",
-                        levels::handler::handle_message(ctx, data, new_message).await,
-                    )
-                    .await;
-                }
-
-                if let serenity::FullEvent::VoiceStateUpdate { new, .. } = event
-                    && let Err(e) = music::handler::handle_voice_state_update(ctx, data, new).await
-                {
-                    tracing::error!("music ハンドラでエラー: {e}");
-                }
-
-                if let serenity::FullEvent::GuildMemberAddition { new_member } = event {
-                    log_handler_error(
-                        "join",
-                        security::join::handle_member_add(ctx, data, new_member).await,
-                    )
-                    .await;
-                    log_handler_error(
-                        "invites",
-                        invites::handler::handle_member_add(ctx, data, new_member).await,
-                    )
-                    .await;
-                    log_handler_error(
-                        "greeter",
-                        greeter::handler::handle_member_add(ctx, data, new_member).await,
-                    )
-                    .await;
-                }
-
-                if let serenity::FullEvent::GuildAuditLogEntryCreate { entry, guild_id } = event {
-                    security::nuke::handle_audit_entry(ctx, data, *guild_id, entry).await?;
-                }
-
-                if let serenity::FullEvent::GuildMemberUpdate { event, .. } = event
-                    && event.guild_id == data.config.guild.guild_id
-                {
-                    let settings = security::settings(data);
-                    security::quarantine::enforce_hold(
-                        ctx,
-                        data,
-                        &settings,
-                        event.guild_id,
-                        event.user.id,
-                        &event.roles,
-                    )
-                    .await?;
-                }
-
-                if let serenity::FullEvent::GuildMemberRemoval { guild_id, user, .. } = event {
-                    invites::handler::handle_member_remove(ctx, data, *guild_id, user).await?;
-                }
-
-                if let serenity::FullEvent::InviteCreate { data: invite } = event {
-                    invites::handler::handle_invite_create(
-                        data,
-                        invite.guild_id,
-                        &invite.code,
-                        invite.inviter.as_ref().map(|u| u.id.get()),
-                        invite.uses as i64,
-                    )
-                    .await?;
-                }
-
-                if let serenity::FullEvent::InviteDelete { data: invite } = event {
-                    invites::handler::handle_invite_delete(data, invite.guild_id, &invite.code)
-                        .await?;
-                }
-
-                if let serenity::FullEvent::InteractionCreate { interaction } = event
-                    && let serenity::Interaction::Component(comp) = interaction
-                {
-                    let custom_id = comp.data.custom_id.as_str();
-                    let namespace = custom_id.split(':').next().unwrap_or("");
-
-                    match namespace {
-                        "captcha" => verify::handler::handle_component(ctx, data, comp).await?,
-                        "proxy" => proxy::handler::handle_component(ctx, data, comp).await?,
-                        _ => {
-                            tracing::warn!("unknown component: {}", custom_id);
-                        }
-                    }
-                }
-
-                if let serenity::FullEvent::InteractionCreate { interaction } = event
-                    && let serenity::Interaction::Modal(modal) = interaction
-                {
-                    let custom_id = modal.data.custom_id.as_str();
-                    let namespace = custom_id.split(':').next().unwrap_or("");
-
-                    match namespace {
-                        "captcha" => verify::handler::handle_modal(ctx, data, modal).await?,
-                        _ => {
-                            tracing::warn!("unknown modal: {}", custom_id);
-                        }
-                    }
-                }
+                events::dispatch(ctx, event, data).await;
                 Ok(())
             })
         },
@@ -333,7 +261,12 @@ async fn main() -> Result<(), Error> {
                     settings,
                     invite_cache: invites::InviteCache::default(),
                     security_state: security::SecurityState::default(),
-                    http_client: reqwest::Client::new(),
+                    // 音楽ストリーミング（songbird）用。曲の再生中ずっと読み続けるため
+                    // 全体タイムアウトは付けず、接続確立だけに上限を設ける。
+                    http_client: reqwest::Client::builder()
+                        .connect_timeout(std::time::Duration::from_secs(10))
+                        .build()
+                        .unwrap_or_else(|_| reqwest::Client::new()),
                     music_state: music::MusicState::default(),
                 };
                 invites::handler::init_cache(ctx, &data).await;
@@ -357,9 +290,21 @@ async fn main() -> Result<(), Error> {
         if config.dashboard.enabled || client_id.is_some() {
             match (client_id, client_secret, public_url) {
                 (Some(client_id), Some(client_secret), Some(public_url)) => {
+                    // 短い鍵（空文字を含む）ではセッションの署名を推測・偽造されうる。
+                    // 32バイト未満は使わず、一時的な鍵に切り替えて知らせる。
                     let session_secret = env::var("DASHBOARD_SESSION_SECRET")
                         .map(String::into_bytes)
-                        .unwrap_or_else(|_| {
+                        .ok()
+                        .filter(|secret| {
+                            let long_enough = secret.len() >= 32;
+                            if !long_enough {
+                                tracing::error!(
+                                    "DASHBOARD_SESSION_SECRET が短すぎます（32バイト以上が必要）。設定値は使いません"
+                                );
+                            }
+                            long_enough
+                        })
+                        .unwrap_or_else(|| {
                             use rand::RngCore;
                             let mut buf = vec![0u8; 32];
                             rand::thread_rng().fill_bytes(&mut buf);

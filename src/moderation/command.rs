@@ -13,15 +13,44 @@ async fn enabled_settings(
     let guild_id = ctx.guild_id().ok_or("ギルド内でのみ使えます")?;
     let settings: ModerationSettings = ctx.data().settings.get_or_default(guild_id.get(), MODULE);
     if !settings.enabled {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("モデレーション機能は無効化されています。")
-                .ephemeral(true),
-        )
+        ctx.send(crate::ephemeral_reply(
+            "モデレーション機能は無効化されています。",
+        ))
         .await?;
         return Ok(None);
     }
     Ok(Some((guild_id, settings)))
+}
+
+/// 実行者が指定の権限を持つか（インタラクションに含まれる実効権限で判定）。
+/// コマンド自体は MODERATE_MEMBERS で使えるため、キック・BAN を伴う処理では
+/// 別途これで確認する。
+pub(crate) async fn invoker_has(ctx: Context<'_>, permission: serenity::Permissions) -> bool {
+    ctx.author_member()
+        .await
+        .and_then(|member| member.permissions)
+        .is_some_and(|perms| perms.administrator() || perms.contains(permission))
+}
+
+/// bot のコマンドで行った BAN・キックを Anti-Nuke に数える。
+/// 監査ログ上の実行者は bot になるため、ここで実行者の名前で記録する。
+async fn record_for_anti_nuke(ctx: Context<'_>, guild_id: GuildId, kind: &'static str) {
+    if let Err(e) = crate::security::nuke::record_action(
+        ctx.serenity_context(),
+        ctx.data(),
+        guild_id,
+        ctx.author().id,
+        kind,
+    )
+    .await
+    {
+        tracing::error!("Anti-Nuke の記録に失敗: {e}");
+    }
+}
+
+/// ID 文字列を Discord の ID として読む。0 は不正（serenity の ID 型がパニックする）。
+fn parse_snowflake(text: &str) -> Option<u64> {
+    text.trim().parse::<u64>().ok().filter(|id| *id != 0)
 }
 
 fn case_line(case: &db::ModCase) -> String {
@@ -45,26 +74,6 @@ fn case_line(case: &db::ModCase) -> String {
     )
 }
 
-/// 階層チェック。違反なら理由を返信して false を返す。
-async fn check_hierarchy(
-    ctx: Context<'_>,
-    guild_id: GuildId,
-    target_id: serenity::UserId,
-) -> Result<bool, Error> {
-    match crate::roles::check_target_hierarchy(ctx, guild_id, target_id).await {
-        Ok(()) => Ok(true),
-        Err(message) => {
-            ctx.send(
-                poise::CreateReply::default()
-                    .content(message)
-                    .ephemeral(true),
-            )
-            .await?;
-            Ok(false)
-        }
-    }
-}
-
 /// 警告する（ポイントが貯まると自動処分）
 #[poise::command(slash_command, guild_only)]
 pub async fn warn(
@@ -76,7 +85,7 @@ pub async fn warn(
     let Some((guild_id, settings)) = enabled_settings(ctx).await? else {
         return Ok(());
     };
-    if !check_hierarchy(ctx, guild_id, user.user.id).await? {
+    if !crate::roles::guard_target(ctx, guild_id, user.user.id).await? {
         return Ok(());
     }
     let data = ctx.data();
@@ -125,22 +134,41 @@ pub async fn warn(
         .filter(|action| action.points > prev_total)
     {
         let auto_reason = format!("警告ポイント到達（累計 {total}pt）");
-        let applied = match warn_action.action.as_str() {
-            "timeout" => {
-                action::timeout_member(
-                    http,
-                    guild_id,
-                    user_id,
-                    Duration::from_secs(warn_action.duration_secs.unwrap_or(600).max(1) as u64),
-                )
-                .await
+        // 自動処分のキック・BAN は実行者自身にその権限がある場合だけ行う。
+        // 以前は MODERATE_MEMBERS だけのモデレーターでも、ポイントを積めば
+        // bot の権限でキック・BAN できてしまっていた。
+        let required = match warn_action.action.as_str() {
+            "kick" => Some((serenity::Permissions::KICK_MEMBERS, "kick")),
+            "ban" => Some((serenity::Permissions::BAN_MEMBERS, "ban")),
+            _ => None,
+        };
+        let permitted = match required {
+            Some((permission, _)) => invoker_has(ctx, permission).await,
+            None => true,
+        };
+        let applied = if !permitted {
+            Err::<(), Error>("実行者に必要な権限が無いため行いませんでした".into())
+        } else {
+            match warn_action.action.as_str() {
+                "timeout" => {
+                    action::timeout_member(
+                        http,
+                        guild_id,
+                        user_id,
+                        Duration::from_secs(warn_action.duration_secs.unwrap_or(600).max(1) as u64),
+                    )
+                    .await
+                }
+                "kick" => action::kick_member(http, guild_id, user_id, Some(&auto_reason)).await,
+                "ban" => action::ban_user(http, guild_id, user_id, 0, Some(&auto_reason)).await,
+                _ => Ok(()),
             }
-            "kick" => action::kick_member(http, guild_id, user_id, Some(&auto_reason)).await,
-            "ban" => action::ban_user(http, guild_id, user_id, 0, Some(&auto_reason)).await,
-            _ => Ok(()),
         };
         match applied {
             Ok(()) => {
+                if let Some((_, kind)) = required {
+                    record_for_anti_nuke(ctx, guild_id, kind).await;
+                }
                 let auto_case = action::record_case(
                     data,
                     guild_id,
@@ -181,7 +209,7 @@ pub async fn timeout(
     let Some((guild_id, settings)) = enabled_settings(ctx).await? else {
         return Ok(());
     };
-    if !check_hierarchy(ctx, guild_id, user.user.id).await? {
+    if !crate::roles::guard_target(ctx, guild_id, user.user.id).await? {
         return Ok(());
     }
     let minutes = minutes.clamp(1, 40_320);
@@ -234,7 +262,7 @@ pub async fn untimeout(
     let Some((guild_id, settings)) = enabled_settings(ctx).await? else {
         return Ok(());
     };
-    if !check_hierarchy(ctx, guild_id, user.user.id).await? {
+    if !crate::roles::guard_target(ctx, guild_id, user.user.id).await? {
         return Ok(());
     }
     let http = &ctx.serenity_context().http;
@@ -269,7 +297,7 @@ pub async fn kick(
     let Some((guild_id, settings)) = enabled_settings(ctx).await? else {
         return Ok(());
     };
-    if !check_hierarchy(ctx, guild_id, user.user.id).await? {
+    if !crate::roles::guard_target(ctx, guild_id, user.user.id).await? {
         return Ok(());
     }
     let http = &ctx.serenity_context().http;
@@ -284,6 +312,7 @@ pub async fn kick(
     )
     .await;
     action::kick_member(http, guild_id, user.user.id, reason.as_deref()).await?;
+    record_for_anti_nuke(ctx, guild_id, "kick").await;
     let case = action::record_case(
         ctx.data(),
         guild_id,
@@ -316,7 +345,7 @@ pub async fn ban(
         return Ok(());
     };
     // 階層チェック（退出者などメンバーでない相手は roles 側で比較を飛ばす）
-    if !check_hierarchy(ctx, guild_id, user.id).await? {
+    if !crate::roles::guard_target(ctx, guild_id, user.id).await? {
         return Ok(());
     }
     let http = &ctx.serenity_context().http;
@@ -338,6 +367,7 @@ pub async fn ban(
         reason.as_deref(),
     )
     .await?;
+    record_for_anti_nuke(ctx, guild_id, "ban").await;
     let case = action::record_case(
         ctx.data(),
         guild_id,
@@ -368,29 +398,43 @@ pub async fn softban(
     let Some((guild_id, settings)) = enabled_settings(ctx).await? else {
         return Ok(());
     };
-    if !check_hierarchy(ctx, guild_id, user.user.id).await? {
+    if !crate::roles::guard_target(ctx, guild_id, user.user.id).await? {
         return Ok(());
     }
     let http = &ctx.serenity_context().http;
     action::ban_user(http, guild_id, user.user.id, 1, reason.as_deref()).await?;
-    action::unban_user(http, guild_id, user.user.id).await?;
+    record_for_anti_nuke(ctx, guild_id, "ban").await;
+    // BAN 解除に失敗すると相手は BAN されたままになる。以前は ? で抜けて
+    // ケースも残らず、BAN 状態になったことが記録上どこにも出なかった。
+    let unbanned = action::unban_user(http, guild_id, user.user.id).await;
+    if let Err(e) = &unbanned {
+        tracing::error!("ソフトBANの解除に失敗: {e}");
+    }
     let case = action::record_case(
         ctx.data(),
         guild_id,
         user.user.id,
         ctx.author().id.get(),
-        "softban",
+        if unbanned.is_ok() { "softban" } else { "ban" },
         reason.as_deref(),
         0,
     )
     .await?;
     action::post_case_log(http, &settings, &case).await;
-    ctx.send(crate::no_ping_reply(format!(
-        "ケース #{}: <@{}> をソフトBANしました",
-        case.id,
-        user.user.id.get()
-    )))
-    .await?;
+    let message = if unbanned.is_ok() {
+        format!(
+            "ケース #{}: <@{}> をソフトBANしました",
+            case.id,
+            user.user.id.get()
+        )
+    } else {
+        format!(
+            "ケース #{}: <@{}> をBANしましたが、解除に失敗したため BAN のままです。必要なら /unban してください",
+            case.id,
+            user.user.id.get()
+        )
+    };
+    ctx.send(crate::no_ping_reply(message)).await?;
     Ok(())
 }
 
@@ -404,22 +448,21 @@ pub async fn hackban(
     let Some((guild_id, settings)) = enabled_settings(ctx).await? else {
         return Ok(());
     };
-    let Ok(user_id) = user_id.parse::<u64>() else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("ユーザーIDの形式が正しくありません。")
-                .ephemeral(true),
-        )
+    let Some(user_id) = parse_snowflake(&user_id) else {
+        ctx.send(crate::ephemeral_reply(
+            "ユーザーIDの形式が正しくありません。",
+        ))
         .await?;
         return Ok(());
     };
     // ID 指定でも、対象が現メンバーなら階層チェックを行う
     // （下位のモデレーターが上位者を ID 指定で BAN できてしまうため）
-    if !check_hierarchy(ctx, guild_id, UserId::new(user_id)).await? {
+    if !crate::roles::guard_target(ctx, guild_id, UserId::new(user_id)).await? {
         return Ok(());
     }
     let http = &ctx.serenity_context().http;
     action::ban_user(http, guild_id, UserId::new(user_id), 0, reason.as_deref()).await?;
+    record_for_anti_nuke(ctx, guild_id, "ban").await;
     let case = action::record_case(
         ctx.data(),
         guild_id,
@@ -449,12 +492,10 @@ pub async fn unban(
     let Some((guild_id, settings)) = enabled_settings(ctx).await? else {
         return Ok(());
     };
-    let Ok(user_id) = user_id.parse::<u64>() else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("ユーザーIDの形式が正しくありません。")
-                .ephemeral(true),
-        )
+    let Some(user_id) = parse_snowflake(&user_id) else {
+        ctx.send(crate::ephemeral_reply(
+            "ユーザーIDの形式が正しくありません。",
+        ))
         .await?;
         return Ok(());
     };
@@ -544,8 +585,7 @@ pub async fn purge(
             "（14日より古い {skipped_old} 件は一括削除できないためスキップ）"
         ));
     }
-    ctx.send(poise::CreateReply::default().content(reply).ephemeral(true))
-        .await?;
+    ctx.send(crate::ephemeral_reply(reply)).await?;
     Ok(())
 }
 
@@ -595,12 +635,8 @@ pub async fn cases(
     )
     .await?;
     if rows.is_empty() {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("該当するケースはありません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("該当するケースはありません。"))
+            .await?;
         return Ok(());
     }
     let body = rows.iter().map(case_line).collect::<Vec<_>>().join("\n");
@@ -621,12 +657,8 @@ pub async fn caseinfo(
         return Ok(());
     };
     let Some(case) = db::get_mod_case(&ctx.data().db, id).await? else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("ケースが見つかりません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("ケースが見つかりません。"))
+            .await?;
         return Ok(());
     };
     let embed = serenity::CreateEmbed::new()
@@ -650,12 +682,8 @@ pub async fn caseedit(
         ctx.say(format!("ケース #{id} の理由を更新しました"))
             .await?;
     } else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("ケースが見つかりません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("ケースが見つかりません。"))
+            .await?;
     }
     Ok(())
 }
@@ -670,12 +698,8 @@ pub async fn casetoggle(
         return Ok(());
     };
     let Some(case) = db::get_mod_case(&ctx.data().db, id).await? else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("ケースが見つかりません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("ケースが見つかりません。"))
+            .await?;
         return Ok(());
     };
     db::set_mod_case_active(&ctx.data().db, id, !case.active).await?;
@@ -707,12 +731,8 @@ pub async fn noteadd(
         db::now_unix(),
     )
     .await?;
-    ctx.send(
-        poise::CreateReply::default()
-            .content(format!("メモ #{id} を追加しました"))
-            .ephemeral(true),
-    )
-    .await?;
+    ctx.send(crate::ephemeral_reply(format!("メモ #{id} を追加しました")))
+        .await?;
     Ok(())
 }
 
@@ -728,12 +748,8 @@ pub async fn notes(
     let rows =
         db::list_mod_notes(&ctx.data().db, guild_id.get() as i64, user.id.get() as i64).await?;
     if rows.is_empty() {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("メモはありません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("メモはありません。"))
+            .await?;
         return Ok(());
     }
     let body = rows
@@ -761,19 +777,25 @@ pub async fn notedel(ctx: Context<'_>, #[description = "メモID"] id: i64) -> R
         return Ok(());
     };
     if db::delete_mod_note(&ctx.data().db, id).await? {
-        ctx.send(
-            poise::CreateReply::default()
-                .content(format!("メモ #{id} を削除しました"))
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply(format!("メモ #{id} を削除しました")))
+            .await?;
     } else {
-        ctx.send(
-            poise::CreateReply::default()
-                .content("メモが見つかりません。")
-                .ephemeral(true),
-        )
-        .await?;
+        ctx.send(crate::ephemeral_reply("メモが見つかりません。"))
+            .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snowflake_rejects_zero_and_garbage() {
+        assert_eq!(parse_snowflake("123"), Some(123));
+        assert_eq!(parse_snowflake(" 456 "), Some(456));
+        assert_eq!(parse_snowflake("0"), None);
+        assert_eq!(parse_snowflake("abc"), None);
+        assert_eq!(parse_snowflake("-1"), None);
+    }
 }

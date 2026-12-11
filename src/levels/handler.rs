@@ -39,7 +39,6 @@ pub async fn grant_xp(
     if !settings.enabled || amount <= 0 {
         return Ok(None);
     }
-    let before = db::get_user_xp(&data.db, guild_id.get() as i64, user_id.get() as i64).await?;
     let total = db::add_user_xp(
         &data.db,
         guild_id.get() as i64,
@@ -50,7 +49,8 @@ pub async fn grant_xp(
     .await?;
     let grant = XpGrant {
         total_xp: total,
-        old_level: levels::level_from_xp(before.xp),
+        // 加算前の値は合計から引いて求める（別に読むと、その間の加算で食い違う）
+        old_level: levels::level_from_xp(total - amount),
         new_level: levels::level_from_xp(total),
     };
     if grant.leveled_up()
@@ -83,7 +83,15 @@ pub async fn apply_level_roles(
     for (role_id, required) in roles {
         let role_id = RoleId::new(role_id as u64);
         if level >= required && grantable.contains(&role_id) && !member.roles.contains(&role_id) {
-            member.add_role(ctx, role_id).await?;
+            // 1つ失敗しても残りのロールは付与する（以前は最初の失敗で止まっていた）
+            if let Err(e) = member.add_role(ctx, role_id).await {
+                tracing::warn!(
+                    "レベルロール {} の付与に失敗 (user {}): {e}",
+                    role_id.get(),
+                    user_id.get()
+                );
+                continue;
+            }
             tracing::info!(
                 "レベルロール: user {} にロール {} を付与（レベル {}）",
                 user_id.get(),
@@ -271,11 +279,6 @@ pub async fn handle_message(
     }
 
     let now = db::now_unix();
-    let state =
-        db::get_user_xp(&data.db, guild_id.get() as i64, msg.author.id.get() as i64).await?;
-    if now - state.last_message_at < settings.message_cooldown_secs {
-        return Ok(());
-    }
     let amount = {
         // min > max の設定が入っていても panic させない（Dashboard 側でも検証する）
         let lo = settings.message_xp_min.min(settings.message_xp_max);
@@ -283,17 +286,21 @@ pub async fn handle_message(
         let mut rng = rand::thread_rng();
         rng.gen_range(lo..=hi)
     };
-    let total = db::add_user_xp(
+    let Some(total) = db::add_message_xp(
         &data.db,
         guild_id.get() as i64,
         msg.author.id.get() as i64,
         amount,
-        Some(now),
+        now,
+        settings.message_cooldown_secs,
     )
-    .await?;
+    .await?
+    else {
+        return Ok(()); // クールダウン中
+    };
     let grant = XpGrant {
         total_xp: total,
-        old_level: levels::level_from_xp(state.xp),
+        old_level: levels::level_from_xp(total - amount),
         new_level: levels::level_from_xp(total),
     };
     if grant.leveled_up() {

@@ -147,7 +147,12 @@ impl PokemonApi {
                     .error_for_status()?
                     .json::<ResourceList>()
                     .await?;
-                i16::try_from(list.count).map_err(Error::from)
+                let count = i16::try_from(list.count).map_err(Error::from)?;
+                // 0 件のまま抽選すると gen_range(1..=0) がパニックする
+                if count < 1 {
+                    return Err(Error::from("PokeAPI の件数が 0 でした"));
+                }
+                Ok(count)
             })
             .await?;
 

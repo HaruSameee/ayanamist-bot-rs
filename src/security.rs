@@ -300,6 +300,106 @@ impl Default for SecuritySettings {
     }
 }
 
+impl SecuritySettings {
+    /// Dashboard から保存する前の値の検証。
+    ///
+    /// ここを通らない値は、動いてから壊れる（ID 0 で serenity の ID 型が
+    /// パニックする、しきい値 0 で全発言が処分される、28日を超える
+    /// タイムアウトで処分自体が失敗する、など）。
+    pub fn validate(&self) -> Result<(), String> {
+        const MAX_TIMEOUT: u64 = 28 * 24 * 60 * 60;
+        let ids = [
+            ("log_channel_id", self.log_channel_id),
+            ("quarantine.role_id", self.quarantine.role_id),
+        ];
+        for (name, id) in ids {
+            if id == Some(0) {
+                return Err(format!("{name} に 0 は指定できません（未設定なら null）"));
+            }
+        }
+        let lists = [
+            ("exempt_role_ids", &self.exempt_role_ids),
+            (
+                "anti_nuke.trusted_user_ids",
+                &self.anti_nuke.trusted_user_ids,
+            ),
+            (
+                "anti_nuke.trusted_role_ids",
+                &self.anti_nuke.trusted_role_ids,
+            ),
+        ];
+        for (name, list) in lists {
+            if list.contains(&0) {
+                return Err(format!("{name} に 0 は指定できません"));
+            }
+        }
+
+        let h = &self.heat;
+        let numbers = [
+            ("heat.decay_per_sec", h.decay_per_sec),
+            ("heat.timeout_threshold", h.timeout_threshold),
+            ("heat.kick_threshold", h.kick_threshold),
+            ("heat.ban_threshold", h.ban_threshold),
+            ("heat.repeat_heat", h.repeat_heat),
+            ("heat.link_heat", h.link_heat),
+            ("heat.ads_heat", h.ads_heat),
+            ("heat.word_heat", h.word_heat),
+            ("heat.mention_heat", h.mention_heat),
+            ("heat.everyone_heat", h.everyone_heat),
+            ("heat.emoji_heat", h.emoji_heat),
+        ];
+        for (name, value) in numbers {
+            if !value.is_finite() || value < 0.0 {
+                return Err(format!("{name} は0以上の数にしてください"));
+            }
+        }
+        if h.timeout_threshold <= 0.0 {
+            return Err("heat.timeout_threshold は0より大きくしてください".to_string());
+        }
+        if h.timeout_base_secs == 0 || h.timeout_base_secs > h.timeout_max_secs {
+            return Err(
+                "heat.timeout_base_secs は1以上・timeout_max_secs 以下にしてください".to_string(),
+            );
+        }
+        if h.timeout_max_secs > MAX_TIMEOUT {
+            return Err("heat.timeout_max_secs は2419200（28日）以下にしてください".to_string());
+        }
+
+        let g = &self.join_gate;
+        if !(1..=MAX_TIMEOUT).contains(&g.timeout_secs) {
+            return Err("join_gate.timeout_secs は1〜2419200（28日）にしてください".to_string());
+        }
+        if g.min_account_age_days < 0 {
+            return Err("join_gate.min_account_age_days は0以上にしてください".to_string());
+        }
+
+        let r = &self.join_raid;
+        if r.join_threshold == 0 || r.window_secs <= 0 || r.duration_secs < 0 {
+            return Err(
+                "join_raid は join_threshold と window_secs を1以上、duration_secs を0以上にしてください"
+                    .to_string(),
+            );
+        }
+
+        let n = &self.anti_nuke;
+        let limits = [
+            ("ban", n.ban),
+            ("kick", n.kick),
+            ("channel_create", n.channel_create),
+            ("channel_delete", n.channel_delete),
+            ("role_create", n.role_create),
+            ("role_delete", n.role_delete),
+            ("webhook_create", n.webhook_create),
+        ];
+        for (name, limit) in limits {
+            if limit.per_minute < 0 || limit.per_hour < 0 {
+                return Err(format!("anti_nuke.{name} の上限は0以上にしてください"));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn settings(data: &Data) -> SecuritySettings {
     data.settings
         .get_or_default(data.config.guild.guild_id.get(), MODULE)
@@ -441,4 +541,41 @@ pub struct SecurityState {
     pub raid_until: Arc<DashMap<u64, i64>>,
     /// (guild_id, executor_id, kind) -> 実行時刻列。
     pub nuke_windows: Arc<DashMap<(u64, u64, String), VecDeque<i64>>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_security_settings_are_valid() {
+        assert_eq!(SecuritySettings::default().validate(), Ok(()));
+    }
+
+    #[test]
+    fn security_validation_rejects_broken_values() {
+        let mut s = SecuritySettings::default();
+        s.quarantine.role_id = Some(0);
+        assert!(s.validate().is_err());
+
+        let mut s = SecuritySettings::default();
+        s.heat.timeout_threshold = 0.0;
+        assert!(s.validate().is_err());
+
+        let mut s = SecuritySettings::default();
+        s.heat.timeout_max_secs = 30 * 24 * 60 * 60;
+        assert!(s.validate().is_err());
+
+        let mut s = SecuritySettings::default();
+        s.heat.decay_per_sec = f64::NAN;
+        assert!(s.validate().is_err());
+
+        let mut s = SecuritySettings::default();
+        s.anti_nuke.trusted_role_ids = vec![0];
+        assert!(s.validate().is_err());
+
+        let mut s = SecuritySettings::default();
+        s.join_raid.join_threshold = 0;
+        assert!(s.validate().is_err());
+    }
 }

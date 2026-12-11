@@ -107,6 +107,53 @@ pub async fn check_reward_role(
     Ok(())
 }
 
+/// 階層チェックをして、違反なら理由を実行者にだけ返信する。続けてよければ true。
+pub async fn guard_target(
+    ctx: Context<'_>,
+    guild_id: GuildId,
+    target_id: UserId,
+) -> Result<bool, crate::Error> {
+    match check_target_hierarchy(ctx, guild_id, target_id).await {
+        Ok(()) => Ok(true),
+        Err(message) => {
+            ctx.send(crate::ephemeral_reply(message)).await?;
+            Ok(false)
+        }
+    }
+}
+
+/// 復元するロールの階層チェック（隔離解除など）。
+///
+/// 対象メンバーの「今の」ロールで階層を比べるだけでは、隔離中で隔離ロール
+/// しか持っていない相手に対して、実行者より上のロールまで復元できてしまう。
+/// 復元予定のロールが実行者の最上位ロールより下にあることを確認する
+/// （オーナーは除く）。
+pub async fn check_restorable_roles(
+    ctx: Context<'_>,
+    guild_id: GuildId,
+    role_ids: &[RoleId],
+) -> Result<(), String> {
+    let view = guild_roles(ctx, guild_id).await?;
+    let author_id = ctx.author().id;
+    if view.owner_id == author_id {
+        return Ok(());
+    }
+    let highest = role_ids
+        .iter()
+        .filter_map(|id| view.roles.get(id))
+        .map(|role| role.position)
+        .max()
+        .unwrap_or(0);
+    let author = fetch_member(ctx, guild_id, author_id).await?;
+    if highest >= top_role_position(&view.roles, &author) {
+        return Err(
+            "復元されるロールに自分の最上位ロール以上のものが含まれるため、解除できません（オーナーに依頼してください）"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// モデレーション対象の階層チェック。
 ///
 /// - 自分自身・ギルドオーナーは対象にできない
@@ -148,7 +195,7 @@ pub async fn check_target_hierarchy(
 }
 
 /// Discord API の 404（対象が存在しない）かどうか。
-fn is_not_found(error: &serenity::Error) -> bool {
+pub(crate) fn is_not_found(error: &serenity::Error) -> bool {
     matches!(
         error,
         serenity::Error::Http(http)

@@ -46,7 +46,9 @@ pub fn parse_ytdl_output(stdout: &[u8]) -> Option<ResolvedSource> {
     let duration = value
         .get("duration")
         .and_then(serde_json::Value::as_f64)
-        .map(Duration::from_secs_f64);
+        // 負の値や極端に大きい値で from_secs_f64 はパニックする（ライブ配信などで
+        // 想定外の値が返ることがある）。読めない長さは「不明」として扱う。
+        .and_then(|secs| Duration::try_from_secs_f64(secs).ok());
     let title = value
         .get("title")
         .and_then(|t| t.as_str())
@@ -367,6 +369,10 @@ mod tests {
         assert!(parse_ytdl_output(br#"{"title": "x"}"#).is_none());
         assert!(parse_ytdl_output(b"not json").is_none());
         assert!(parse_ytdl_output(b"").is_none());
+        // 負の長さでもパニックせず「長さ不明」になる
+        let negative = parse_ytdl_output(br#"{"url": "https://example.com/s", "duration": -1}"#)
+            .expect("url があれば解釈できる");
+        assert_eq!(negative.duration, None);
     }
 
     #[test]

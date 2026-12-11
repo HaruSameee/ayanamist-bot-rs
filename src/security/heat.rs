@@ -155,7 +155,7 @@ pub async fn handle_message(
     let key = (guild_id.get(), msg.author.id.get());
     let now = db::now_unix();
 
-    let (assessment, heat_now, strikes) = {
+    let (assessment, heat_now, strikes, action) = {
         let mut entry = data.security_state.heat.entry(key).or_default();
         let elapsed = (now - entry.last_at).max(0) as f64;
         entry.heat = (entry.heat - hs.decay_per_sec * elapsed).max(0.0);
@@ -175,7 +175,22 @@ pub async fn handle_message(
                 entry.last_contents.pop_front();
             }
         }
-        (assessment, entry.heat, entry.strikes)
+        let heat_now = entry.heat;
+        let strikes = entry.strikes;
+        // しきい値の判定と「処分済み」の記録はロックを持ったまま行う。
+        // 以前は処分（await を含む）が終わってからヒートを 0 に戻していたため、
+        // 連投中の他のメッセージも同じしきい値を超えたと判定し、
+        // 同じ相手に処分とケース記録が重複していた。
+        let action = if assessment.link_blacklist_hit {
+            None
+        } else {
+            decide_action(hs, heat_now)
+        };
+        if action.is_some() {
+            entry.heat = 0.0;
+            entry.strikes += 1;
+        }
+        (assessment, heat_now, strikes, action)
     };
 
     if assessment.link_blacklist_hit {
@@ -199,46 +214,56 @@ pub async fn handle_message(
         return Ok(());
     }
 
-    let action = if hs.ban_threshold > 0.0 && heat_now >= hs.ban_threshold {
-        Some((ModAction::Ban, "automod_ban"))
-    } else if hs.kick_threshold > 0.0 && heat_now >= hs.kick_threshold {
-        Some((ModAction::Kick, "automod_kick"))
-    } else if heat_now >= hs.timeout_threshold {
-        Some((ModAction::Timeout, "automod_timeout"))
-    } else {
-        None
-    };
-
     if let Some((action, case_action)) = action {
         msg.delete(ctx)
             .await
             .map_err(|e| tracing::warn!("AutoMod対象メッセージの削除に失敗: {e}"))
             .ok();
-        let member = guild_id.member(ctx, msg.author.id).await?;
         let duration = (hs.timeout_base_secs)
             .saturating_mul(1u64 << strikes.min(10) as u32)
             .min(hs.timeout_max_secs);
-        security::apply_action(
-            ctx,
-            data,
-            guild_id,
-            &member,
-            action,
-            case_action,
-            &format!(
-                "ヒート {:.0} 到達（{}）",
-                heat_now,
-                assessment.reasons.join("・")
-            ),
-            duration,
-        )
-        .await?;
-        if let Some(mut entry) = data.security_state.heat.get_mut(&key) {
-            entry.heat = 0.0;
-            entry.strikes += 1;
+        let result = async {
+            let member = guild_id.member(ctx, msg.author.id).await?;
+            security::apply_action(
+                ctx,
+                data,
+                guild_id,
+                &member,
+                action,
+                case_action,
+                &format!(
+                    "ヒート {:.0} 到達（{}）",
+                    heat_now,
+                    assessment.reasons.join("・")
+                ),
+                duration,
+            )
+            .await
+        }
+        .await;
+        if let Err(e) = result {
+            // 処分できなかったので、先に記録した分を戻して次の発言で再判定させる
+            if let Some(mut entry) = data.security_state.heat.get_mut(&key) {
+                entry.heat = entry.heat.max(heat_now);
+                entry.strikes = entry.strikes.saturating_sub(1);
+            }
+            return Err(e);
         }
     }
     Ok(())
+}
+
+/// ヒート値から処分を決める。BAN・キックはしきい値 0 で無効。
+fn decide_action(hs: &HeatSettings, heat: f64) -> Option<(ModAction, &'static str)> {
+    if hs.ban_threshold > 0.0 && heat >= hs.ban_threshold {
+        Some((ModAction::Ban, "automod_ban"))
+    } else if hs.kick_threshold > 0.0 && heat >= hs.kick_threshold {
+        Some((ModAction::Kick, "automod_kick"))
+    } else if hs.timeout_threshold > 0.0 && heat >= hs.timeout_threshold {
+        Some((ModAction::Timeout, "automod_timeout"))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -294,6 +319,33 @@ mod tests {
         let a = assess(&s, "see https://example.com/path", &[], 0, false);
         assert!(!a.link_blacklist_hit);
         assert_eq!(a.added, s.link_heat);
+    }
+
+    #[test]
+    fn decide_action_picks_strongest_reached() {
+        let s = HeatSettings {
+            timeout_threshold: 10.0,
+            kick_threshold: 20.0,
+            ban_threshold: 30.0,
+            ..Default::default()
+        };
+        assert!(decide_action(&s, 9.9).is_none());
+        assert_eq!(decide_action(&s, 10.0).unwrap().0, ModAction::Timeout);
+        assert_eq!(decide_action(&s, 25.0).unwrap().0, ModAction::Kick);
+        assert_eq!(decide_action(&s, 99.0).unwrap().0, ModAction::Ban);
+    }
+
+    #[test]
+    fn zero_threshold_disables_action() {
+        // しきい値 0 は「無効」。以前はタイムアウトだけ 0 で全発言が処分対象になった。
+        let s = HeatSettings {
+            timeout_threshold: 0.0,
+            kick_threshold: 0.0,
+            ban_threshold: 0.0,
+            ..Default::default()
+        };
+        assert!(decide_action(&s, 0.0).is_none());
+        assert!(decide_action(&s, 1000.0).is_none());
     }
 
     #[test]
