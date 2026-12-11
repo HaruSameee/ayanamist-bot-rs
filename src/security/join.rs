@@ -10,7 +10,7 @@ pub async fn handle_member_add(
     data: &Data,
     member: &Member,
 ) -> Result<(), Error> {
-    if member.guild_id != data.config.guild.guild_id {
+    if !data.is_home_guild(member.guild_id) {
         return Ok(());
     }
     let settings = security::settings(data);

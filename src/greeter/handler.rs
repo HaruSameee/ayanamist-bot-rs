@@ -7,7 +7,7 @@ pub async fn handle_member_add(
     data: &Data,
     new_member: &serenity::Member,
 ) -> Result<(), Error> {
-    if new_member.guild_id != data.config.guild.guild_id {
+    if !data.is_home_guild(new_member.guild_id) {
         return Ok(());
     }
 

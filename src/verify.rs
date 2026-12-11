@@ -37,7 +37,7 @@ impl Default for VerifySettings {
 
 pub fn settings(data: &Data) -> VerifySettings {
     data.settings
-        .get(data.config.guild.guild_id.get(), MODULE)
+        .get(data.guild_id().get(), MODULE)
         .unwrap_or_else(|| VerifySettings {
             captcha_default_permission: data.config.verify.captcha_default_permission.clone(),
             verify_role_id: data.config.verify.verify_role_id.get(),

@@ -42,9 +42,19 @@ struct Data {
 }
 
 impl Data {
+    /// この bot が動くギルド（config の guild_id）。bot は単一ギルド専用。
+    fn guild_id(&self) -> serenity::GuildId {
+        self.config.guild.guild_id
+    }
+
+    /// イベントがこの bot のギルドのものか。
+    fn is_home_guild(&self, guild_id: serenity::GuildId) -> bool {
+        guild_id == self.guild_id()
+    }
+
     /// 設定した単一ギルドのモジュール設定を取得する（未設定なら Default）。
     fn module_settings<T: settings::ModuleSettings>(&self) -> T {
-        self.settings.module(self.config.guild.guild_id.get())
+        self.settings.module(self.guild_id().get())
     }
 }
 

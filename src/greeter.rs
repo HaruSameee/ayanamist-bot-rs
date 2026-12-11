@@ -20,7 +20,7 @@ pub struct GreeterSettings {
 
 pub fn settings(data: &Data) -> GreeterSettings {
     data.settings
-        .get(data.config.guild.guild_id.get(), MODULE)
+        .get(data.guild_id().get(), MODULE)
         .unwrap_or_else(|| GreeterSettings {
             channel_id: data.config.greeter.channel_id.get(),
         })

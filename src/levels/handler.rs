@@ -133,7 +133,7 @@ pub async fn announce_level_up(
         match card_png(
             ctx,
             data,
-            data.config.guild.guild_id,
+            data.guild_id(),
             user_id,
             grant.total_xp,
             Some(grant.old_level),
@@ -255,7 +255,7 @@ pub async fn handle_message(
     let Some(guild_id) = msg.guild_id else {
         return Ok(());
     };
-    if guild_id != data.config.guild.guild_id {
+    if !data.is_home_guild(guild_id) {
         return Ok(());
     }
     let settings = settings(data);

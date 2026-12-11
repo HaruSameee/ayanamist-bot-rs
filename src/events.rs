@@ -52,9 +52,7 @@ pub async fn dispatch(ctx: &serenity::Context, event: &FullEvent, data: &Data) {
                 security::nuke::handle_audit_entry(ctx, data, *guild_id, entry).await,
             );
         }
-        FullEvent::GuildMemberUpdate { event, .. }
-            if event.guild_id == data.config.guild.guild_id =>
-        {
+        FullEvent::GuildMemberUpdate { event, .. } if event.guild_id == data.guild_id() => {
             let settings = security::settings(data);
             log_handler_error(
                 "quarantine_hold",

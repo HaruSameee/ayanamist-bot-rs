@@ -12,7 +12,7 @@ pub async fn handle_voice_state_update(
     let Some(guild_id) = new.guild_id else {
         return Ok(());
     };
-    if guild_id != data.config.guild.guild_id {
+    if !data.is_home_guild(guild_id) {
         return Ok(());
     }
     let Some(manager) = songbird::get(ctx).await else {
