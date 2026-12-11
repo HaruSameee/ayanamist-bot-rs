@@ -85,6 +85,7 @@ pub async fn dispatch(ctx: &serenity::Context, event: &FullEvent, data: &Data) {
                     &invite.code,
                     invite.inviter.as_ref().map(|u| u.id.get()),
                     invite.uses as i64,
+                    i64::from(invite.max_uses),
                 )
                 .await,
             );
