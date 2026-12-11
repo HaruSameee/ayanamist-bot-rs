@@ -14,6 +14,39 @@ pub struct Config {
     pub database: Database,
     #[serde(default)]
     pub dashboard: Dashboard,
+    #[serde(default)]
+    pub history: History,
+}
+
+/// 鮫の巣の履歴を読むだけの口（[`crate::history`]）の設定。
+#[derive(Debug, Clone, Deserialize)]
+pub struct History {
+    #[serde(default)]
+    pub enabled: bool,
+    /// 読んでよいサーバー（鮫の巣）の ID。これ以外のサーバーは読まない。
+    #[serde(default)]
+    pub guild_id: Option<serenity::GuildId>,
+    /// 待ち受けアドレス。ループバック（127.0.0.1 / ::1）だけ。
+    #[serde(default = "default_history_bind")]
+    pub bind: String,
+    /// Unix ソケットで待ち受けるときのパス。指定すると bind より優先する。
+    #[serde(default)]
+    pub socket: Option<String>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            guild_id: None,
+            bind: default_history_bind(),
+            socket: None,
+        }
+    }
+}
+
+fn default_history_bind() -> String {
+    "127.0.0.1:8091".to_string()
 }
 
 /// Dashboard（Web管理画面）の設定。OAuth の client_id / secret は環境変数で渡す。

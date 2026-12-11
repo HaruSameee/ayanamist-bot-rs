@@ -271,6 +271,7 @@ mod tests {
             },
             database: Default::default(),
             dashboard: Default::default(),
+            history: Default::default(),
         };
         WebState {
             config,
