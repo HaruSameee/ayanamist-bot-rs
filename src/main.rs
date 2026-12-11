@@ -72,7 +72,10 @@ async fn on_error(err: poise::FrameworkError<'_, Data, Error>) {
             std::process::exit(1);
         }
         poise::FrameworkError::Command { error, ctx, .. } => {
-            tracing::error!("コマンド /{} でエラー: {error}", ctx.command().qualified_name);
+            tracing::error!(
+                "コマンド /{} でエラー: {error}",
+                ctx.command().qualified_name
+            );
             let reply = poise::CreateReply::default()
                 .content("処理中にエラーが発生しました。時間をおいて再度お試しください。")
                 .ephemeral(true)

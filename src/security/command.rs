@@ -308,7 +308,8 @@ async fn set_lock(ctx: Context<'_>, channel: &GuildChannel, locked: bool) -> Res
         // ロックに失敗したのに記録だけ残ると、次の解除で「元の状態」として
         // 古い値を復元してしまう。この呼び出しで作った記録なら消しておく。
         if saved_new_state
-            && let Err(del_err) = db::delete_channel_lock_state(&data.db, guild_id, channel_id).await
+            && let Err(del_err) =
+                db::delete_channel_lock_state(&data.db, guild_id, channel_id).await
         {
             tracing::error!("ロック失敗後の記録削除にも失敗しました: {del_err}");
         }
@@ -434,7 +435,9 @@ pub async fn lockdownjoin(
     if !allowed {
         ctx.send(
             poise::CreateReply::default()
-                .content("参加ロックダウンの設定はオーナーと信頼リストのメンバーだけが変更できます。")
+                .content(
+                    "参加ロックダウンの設定はオーナーと信頼リストのメンバーだけが変更できます。",
+                )
                 .ephemeral(true),
         )
         .await?;

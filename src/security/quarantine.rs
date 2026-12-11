@@ -50,11 +50,10 @@ pub async fn quarantine_member(
     if !settings.quarantine.enabled {
         return Err("隔離機能が無効化されています".into());
     }
-    let role_id = settings
-        .quarantine
-        .role_id
-        .filter(|id| *id != 0)
-        .ok_or("隔離ロールが未設定です（Dashboard で quarantine.role_id を設定してください）")?;
+    let role_id =
+        settings.quarantine.role_id.filter(|id| *id != 0).ok_or(
+            "隔離ロールが未設定です（Dashboard で quarantine.role_id を設定してください）",
+        )?;
 
     // 二重隔離では保存ロールを上書きしない（解除時の復元先を守る）
     let created = db::get_quarantine(&data.db, guild_id.get() as i64, member.user.id.get() as i64)

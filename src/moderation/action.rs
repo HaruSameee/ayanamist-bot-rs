@@ -119,7 +119,7 @@ pub async fn timeout_member(
     user_id: UserId,
     duration: Duration,
 ) -> Result<(), Error> {
-    let until = Timestamp::from_unix_timestamp(db::now_unix() + duration.as_secs() as i64)?;
+    let until = Timestamp::from_unix_timestamp(timeout_until(db::now_unix(), duration))?;
     let mut member = guild_id.member(http, user_id).await?;
     member
         .edit(
@@ -128,6 +128,17 @@ pub async fn timeout_member(
         )
         .await?;
     Ok(())
+}
+
+/// Discord のタイムアウトの上限（28日）。これを超えると API がエラーを返す。
+pub const MAX_TIMEOUT_SECS: u64 = 28 * 24 * 60 * 60;
+
+/// タイムアウトの期限（UNIX 秒）。長さは 1 秒〜28 日に収める。
+/// 設定値（ヒートの倍加・警告の自動処分など）が上限を超えていても
+/// 処分自体が失敗しないようにする。
+pub fn timeout_until(now: i64, duration: Duration) -> i64 {
+    let secs = duration.as_secs().clamp(1, MAX_TIMEOUT_SECS);
+    now.saturating_add(secs as i64)
 }
 
 /// タイムアウトを解除する（期限を現在時刻にして即時失効させる）。
@@ -187,4 +198,19 @@ pub async fn unban_user(
 ) -> Result<(), Error> {
     guild_id.unban(http, user_id).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_is_capped_at_28_days() {
+        assert_eq!(timeout_until(1000, Duration::from_secs(60)), 1060);
+        assert_eq!(
+            timeout_until(0, Duration::from_secs(90 * 24 * 60 * 60)),
+            MAX_TIMEOUT_SECS as i64
+        );
+        assert_eq!(timeout_until(0, Duration::ZERO), 1);
+    }
 }

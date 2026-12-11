@@ -39,7 +39,35 @@ pub async fn handle_audit_entry(
     };
     let executor = entry.user_id;
     if executor == ctx.cache.current_user().id {
-        return Ok(()); // Bot 自身の処分は対象外
+        // bot が実行した操作の監査ログ。bot のコマンド経由の BAN・キックは
+        // 呼び出し元のコマンドが実行者の名前で record_action を呼ぶため、ここでは数えない。
+        return Ok(());
+    }
+    record_action(ctx, data, guild_id, executor, kind).await
+}
+
+/// Anti-Nuke の回数に1件数え、上限を超えたら実行者を処分してオーナーに知らせる。
+///
+/// 監査ログ経由（Discord の画面から直接 BAN した等）と、bot のモデレーション
+/// コマンド経由（/ban など。監査ログ上の実行者は bot になる）の両方から呼ぶ。
+/// 以前はコマンド経由の分が「bot 自身の操作」として数えられず、
+/// 乗っ取られたモデレーターが /ban を連打しても Anti-Nuke が働かなかった。
+pub async fn record_action(
+    ctx: &serenity::Context,
+    data: &Data,
+    guild_id: GuildId,
+    executor: serenity::UserId,
+    kind: &'static str,
+) -> Result<(), Error> {
+    if guild_id != data.config.guild.guild_id {
+        return Ok(());
+    }
+    let settings = security::settings(data);
+    if !settings.anti_nuke.enabled {
+        return Ok(());
+    }
+    if executor == ctx.cache.current_user().id {
+        return Ok(()); // bot 自身の自動処分は対象外
     }
     if security::is_owner(ctx, guild_id, executor) {
         return Ok(());
@@ -86,7 +114,9 @@ pub async fn handle_audit_entry(
     // 処分を試みる。失敗してもオーナーへの通知は必ず行う（ここで ? で
     // 抜けると、最も知らせるべき失敗ケースで通知が飛ばなくなる）。
     let mut outcome = "対象メンバーの取得に失敗したため、処分できませんでした".to_string();
-    if let Ok(member) = guild_id.member(ctx, executor).await {
+    if settings.anti_nuke.action == security::ModAction::None {
+        outcome = "処分は「なし」に設定されているため、通知のみです".to_string();
+    } else if let Ok(member) = guild_id.member(ctx, executor).await {
         match security::apply_action(
             ctx,
             data,
